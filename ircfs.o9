@@ -903,8 +903,9 @@ class IrcNetwork {
         if(len(nick) > 0) {
             Task<string> updated = spawn IrcUserRowUpdateRaw(knownUsers, nick,
                                                             field, value);
+            string nextUsers = updated.take();
             knownUsers.dispose();
-            knownUsers = updated.take();
+            knownUsers = nextUsers;
             files.text("knownusers", knownUsers, false);
             Task<string> encoded = spawn IrcViewKeyRaw(nick);
             string code = encoded.take();
@@ -966,8 +967,9 @@ class IrcNetwork {
         if(len(oldNick) > 0 && len(newNick) > 0) {
             Task<string> updated = spawn IrcUserRowRenameRaw(knownUsers, oldNick,
                                                             newNick);
+            string nextUsers = updated.take();
             knownUsers.dispose();
-            knownUsers = updated.take();
+            knownUsers = nextUsers;
             files.text("knownusers", knownUsers, false);
         }
     }
@@ -2395,8 +2397,9 @@ class IrcNetwork {
                 return false;
             }
             Task<string> reasonTask = spawn IrcStripColonRaw(reason);
+            string nextReason = reasonTask.take();
             reason.dispose();
-            reason = reasonTask.take();
+            reason = nextReason;
             string request = cat("PART ", room);
             if(len(reason) > 0) {
                 string withReason = cat(cat(request, " :"), reason);
@@ -2453,8 +2456,9 @@ class IrcNetwork {
                 return false;
             }
             Task<string> textTask = spawn IrcStripColonRaw(text);
+            string nextText = textTask.take();
             text.dispose();
-            text = textTask.take();
+            text = nextText;
             string request = cat("TOPIC ", room);
             if(len(text) > 0) {
                 string withText = cat(cat(request, " :"), text);
@@ -2541,8 +2545,9 @@ class IrcNetwork {
                 return false;
             }
             Task<string> reasonTask = spawn IrcStripColonRaw(reason);
+            string nextReason = reasonTask.take();
             reason.dispose();
-            reason = reasonTask.take();
+            reason = nextReason;
             string request = cat(cat(cat("KICK ", room), " "), victim);
             if(len(reason) > 0) {
                 string withReason = cat(cat(request, " :"), reason);
@@ -2938,7 +2943,9 @@ class IrcViews {
             }
             if(!(supervised.Has(slot) && cmp(supervised[slot], "yes") == 0)) {
                 supervised[slot] = "yes";
-                Task<int64> supervisor = spawn IrcSupervise(slot);
+                // The supervisor owns this slot string for the life of the service.
+                string supervisedSlot = cat(slot, "");
+                Task<int64> supervisor = spawn IrcSupervise(supervisedSlot);
             }
         }
         slot.dispose();
@@ -2993,7 +3000,9 @@ class IrcViews {
                 selected = cat(chosenId, "");
                 if(!(supervised.Has(chosenSlot) && cmp(supervised[chosenSlot], "yes") == 0)) {
                     supervised[chosenSlot] = "yes";
-                    Task<int64> supervisor = spawn IrcSupervise(chosenSlot);
+                    // The supervisor owns this slot string for the life of the service.
+                    string supervisedSlot = cat(chosenSlot, "");
+                    Task<int64> supervisor = spawn IrcSupervise(supervisedSlot);
                 }
                 saveIndex();
             }

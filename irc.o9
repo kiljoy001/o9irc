@@ -172,7 +172,8 @@ main {
             registrationUser.take();
             userRequest.dispose();
             userMiddle.dispose();
-            Task<int64> reader = spawn IrcReceive(fd, channel, nick);
+            // The receive task owns its copies of channel and nick for its lifetime.
+            Task<int64> reader = spawn IrcReceive(fd, cat(channel, ""), cat(nick, ""));
             print("irc: connected; /join, /msg, /nick, /quit; plain text sends to ", channel, "\n");
             bool done = false;
             while(!done) {
