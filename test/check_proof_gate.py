@@ -13,17 +13,22 @@ Run:
 
     python3 test/check_proof_gate.py             # audit every spec, then replay
     python3 test/check_proof_gate.py --no-run    # evidence only
+    python3 test/check_proof_gate.py --no-run --rag   # also resolve cited hits
     python3 test/check_proof_gate.py --base HEAD~1
     python3 test/check_proof_gate.py --timeout 300
 
 The exit status is 0 only when every spec that differs from the baseline has
-fresh evidence and test/check_specs.py passes.  No network access is used.
+fresh evidence and test/check_specs.py passes.  --rag additionally resolves
+each cited hit in the rag9p index and is the only mode that uses the network.
 """
 
 import argparse
 import json
+import re
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +38,7 @@ BASELINE = EVIDENCE / "baseline.json"
 CHECKER = "test/check_specs.py"
 CATEGORIES = {"proof_textbooks", "z3_tla_docs"}
 SUFFIXES = (".smt2", ".tla", ".cfg")
+HIT_RE = re.compile(r"\(Part (\d+)\)\s*$")
 
 
 def fail(message):
@@ -242,6 +248,36 @@ def run_checker(timeout):
     return True
 
 
+def rag_lookup(endpoint, index, hit):
+    title = hit["title"]
+    part = hit["part"]
+    body = json.dumps({
+        "size": 5,
+        "query": {"bool": {"must": [
+            {"match_phrase": {"title": title}},
+            {"match_phrase": {"title": f"Part {part}"}},
+        ]}},
+    }).encode()
+    url = f"{endpoint.rstrip('/')}/{index}/_search"
+    request = urllib.request.Request(url, data=body, headers={
+        "Content-Type": "application/json",
+        # This cluster stalls gzip responses to urllib3 and friends.
+        "Accept-Encoding": "identity",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            data = json.load(response)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        print(f"rag: lookup failed for {title!r}: {exc}")
+        return False
+    for found in data.get("hits", {}).get("hits", []):
+        found_title = found.get("_source", {}).get("title", "")
+        if title.lower() in found_title.lower() and HIT_RE.search(found_title):
+            if int(HIT_RE.search(found_title).group(1)) == part:
+                return True
+    return False
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="Gate the o9irc specs on retrieval evidence.")
@@ -252,6 +288,10 @@ def main():
     ap.add_argument("--no-worktree", action="store_true",
                     help="ignore uncommitted changes with --base")
     ap.add_argument("--no-run", action="store_true", help="check evidence only")
+    ap.add_argument("--rag", action="store_true",
+                    help="resolve every cited hit in rag9p")
+    ap.add_argument("--rag-url", default="http://192.168.2.113:9200")
+    ap.add_argument("--rag-index", default="programming_docs")
     ap.add_argument("--timeout", type=float, default=1800.0,
                     help="seconds allowed for test/check_specs.py")
     args = ap.parse_args()
@@ -276,15 +316,31 @@ def main():
         return 0 if run_checker(args.timeout) else 1
 
     failed = 0
+    need_evidence = []
     for path in paths:
         expected = baseline.get(path)
         if expected and expected == blob_sha(path):
             print(f"{path}: exempt (unchanged since the gate baseline)")
             continue
+        need_evidence.append(path)
         ok, detail = check_evidence(records, path)
         print(f"{path}: {'ok' if ok else 'FAIL'} ({detail})")
         if not ok:
             failed += 1
+
+    if args.rag:
+        cited = {}
+        for path in need_evidence:
+            for record in records:
+                if path not in record["files"]:
+                    continue
+                for hit in record["hits"]:
+                    if "none" not in hit:
+                        cited[(hit["title"], hit["part"])] = hit
+        for hit in cited.values():
+            if not rag_lookup(args.rag_url, args.rag_index, hit):
+                print(f"rag: FAIL: {hit['title']!r} Part {hit['part']} not found")
+                failed += 1
 
     if failed:
         print(f"proofgate: FAIL ({failed})")

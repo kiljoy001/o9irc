@@ -60,8 +60,9 @@ one expected to pass.
 differs from `spec/evidence/baseline.json`:
 
 ```sh
-python3 test/check_proof_gate.py            # audit every spec, then replay
-python3 test/check_proof_gate.py --no-run   # evidence only
+python3 test/check_proof_gate.py                  # audit every spec, then replay
+python3 test/check_proof_gate.py --no-run         # evidence only
+python3 test/check_proof_gate.py --no-run --rag   # also resolve cited hits
 python3 test/check_proof_gate.py --base HEAD~1
 ```
 
@@ -93,6 +94,14 @@ optional list of configs or files replayed for the record.  Under `--base`
 the audit is limited to specs changed against that revision; by default it
 audits every spec, so an edit older than the CI range still needs a record.
 Finally the gate runs `test/check_specs.py` and requires `all specs passed`.
+
+`--rag` also resolves every hit cited by a record for a spec that needs
+evidence: it asks the rag9p index for the title and `Part N`, using
+`http://192.168.2.113:9200` and `programming_docs` unless `--rag-url` or
+`--rag-index` say otherwise.  A miss prints `rag: FAIL: ... Part N not found`
+and fails the gate; an unreachable index prints `rag: lookup failed for ...`.
+A record whose only hit is `{"none": "reason"}` is not looked up.  `--rag` is
+the only mode that uses the network; the other runs do not.
 
 Write or update the record after the spec edit.  A record left from an
 earlier revision is stale and fails until it is updated.
