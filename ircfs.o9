@@ -297,7 +297,78 @@ function IrcProfileSaveRaw(string path, string value) bool {
 // carries plaintext IRC bytes through the kernel TLS device. A connection is
 // usable only when its presented certificate matches the trusted-keys file.
 function IrcDialTLSRaw(string address, string host, string trustPath) string {
-    return "error:TLS unavailable in Aspera guest";
+    use { sec }
+    string out;
+    c {
+        char *addr, *server, *file;
+        char descriptor[32];
+        char statusPath[64], status[512], *versionText;
+        int raw, data, statusfd, n;
+        long version;
+        TLSconn conn;
+        Thumbprint *thumb;
+
+        out = o9_string_from_c("error:TLS connection failed");
+        addr = o9_string_cstr(address);
+        server = o9_string_cstr(host);
+        file = o9_string_cstr(trustPath);
+        raw = -1;
+        data = -1;
+        thumb = nil;
+        memset(&conn, 0, sizeof conn);
+        if(file == nil || file[0] != '/' || access(file, AREAD) < 0){
+            o9_string_release(out);
+            out = o9_string_from_c("error:TLS trusted-keys file is missing or unreadable");
+            goto irctlsdone;
+        }
+        thumb = initThumbprints(file, nil, "x509");
+        if(thumb == nil){
+            o9_string_release(out);
+            out = o9_string_from_c("error:TLS trusted-keys file could not be loaded");
+            goto irctlsdone;
+        }
+        if(addr == nil || server == nil || (raw = dial(addr, nil, nil, nil)) < 0)
+            goto irctlsdone;
+        conn.serverName = server;
+        data = tlsClient(raw, &conn);
+        if(data < 0){
+            o9_string_release(out);
+            out = o9_string_from_c("error:TLS handshake failed");
+            goto irctlsdone;
+        }
+        raw = -1;
+        if(conn.cert == nil || !okCertificate(conn.cert, conn.certlen, thumb)){
+            o9_string_release(out);
+            out = o9_string_from_c("error:TLS certificate does not match trusted keys");
+            goto irctlsdone;
+        }
+        snprint(statusPath, sizeof statusPath, "%s/status", conn.dir);
+        statusfd = open(statusPath, OREAD);
+        n = statusfd >= 0 ? read(statusfd, status, sizeof status-1) : -1;
+        if(statusfd >= 0) close(statusfd);
+        if(n > 0) status[n] = 0;
+        versionText = n > 0 ? strstr(status, "Version: ") : nil;
+        version = versionText != nil ? strtol(versionText+9, nil, 0) : 0;
+        if(version < 0x0303){
+            o9_string_release(out);
+            out = o9_string_from_c("error:TLS version below 1.2 or unavailable");
+            goto irctlsdone;
+        }
+        o9_string_release(out);
+        snprint(descriptor, sizeof descriptor, "%d", data);
+        out = o9_string_from_c(descriptor);
+        data = -1;
+    irctlsdone:
+        if(data >= 0) close(data);
+        if(raw >= 0) close(raw);
+        free(conn.cert);
+        free(conn.sessionID);
+        if(thumb != nil) freeThumbprints(thumb);
+        free(addr);
+        free(server);
+        free(file);
+    }
+    return out;
 }
 
 class IrcNetwork {
