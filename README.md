@@ -149,7 +149,8 @@ writable, so a client can follow another client's selection. Removal keeps the
 network's profile and history on disk; adding the same id again reuses them.
 Each network lives in `$home/lib/o9irc/networks/<id>/`; the first start copies
 the old flat `$home/lib/o9irc/connection` and history files into
-`networks/default/` and leaves the originals alone. Added networks remember
+`networks/default/` and leaves the originals alone. An interrupted copy is
+retried on the next start. Added networks remember
 whether to reconnect in `autoconnect`; the default network never auto-connects
 from that file, so the idle launcher and command-line behaviour stay unchanged.
 In the GUI, the native menu's **network...** entry offers next, add, remove,
@@ -197,9 +198,10 @@ O9IRC_STRESS_COUNT=200 python3 test/test_ircfs_qemu.py /path/to/9front-with-curr
 
 ### Tests on an existing VM
 
-`test/test_irc_qemu.py`, `test/test_ircfs_qemu.py`, and
-`test/test_filetree_spike_qemu.py` can run against an already-running 9front
-VM that serves vtfs. Set `O9IRC_VM_VTFS` to its host
+`test/test_irc_qemu.py`, `test/test_ircfs_qemu.py`,
+`test/test_filetree_spike_qemu.py`, `test/test_networks_qemu.py`, and
+`test/test_migration_qemu.py` can run against an already-running 9front VM
+that serves vtfs. Set `O9IRC_VM_VTFS` to its host
 and port, and `O9IRC_HOST_ADDR` to this host's address that the guest can
 dial. The fake IRC server binds there, and the guest fetches files from a
 short-lived HTTP server on it with `hget`, so `webfs` must run in the guest.
@@ -212,6 +214,8 @@ O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TO
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_irc_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_ircfs_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_filetree_spike_qemu.py
+O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_networks_qemu.py
+O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_migration_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/vm_guest.py cleanup
 ```
 
