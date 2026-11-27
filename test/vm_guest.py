@@ -209,6 +209,31 @@ def _md5_file(path):
     return digest.hexdigest()
 
 
+def _check_stdlib_clean(guest, tdir):
+    """Refuse a toolchain whose shared stdlib holds build outputs.
+
+    o9build binds the stdlib into the source directory with create
+    permission, so a build of a source outside /tmp can write its .c, .6 and
+    binary there, and later builds with the same stem then share one file.
+    """
+    listing = guest.run(f"ls {tdir}/stdlib </dev/null", 30)
+    prefix = f"{tdir}/stdlib/"
+    stray = []
+    for line in listing.splitlines():
+        line = line.strip()
+        if not line.startswith(prefix):
+            continue
+        name = line[len(prefix):]
+        if not (name.endswith(".o9") or name.endswith(".expected") or
+                name == "README.md"):
+            stray.append(name)
+    if stray:
+        # A build output named like one of these in /tmp would be written
+        # into the shared stdlib copy instead; name outputs to avoid them.
+        print(f"o9irc: WARNING: toolchain stdlib {tdir}/stdlib holds build "
+              f"outputs {stray!r}; remove them", file=sys.stderr)
+
+
 def ensure_toolchain(guest):
     """Install the private o9c toolchain built from O9IRC_TOOLCHAIN_REF."""
     obj = OBJECTIVE
@@ -225,6 +250,7 @@ def ensure_toolchain(guest):
     guest.run(f"test -e {tdir}/O9IRC_TOOLCHAIN_OK </dev/null", 30)
     if guest.last_status == "":
         print(f"o9irc: toolchain {ident} already installed")
+        _check_stdlib_clean(guest, tdir)
         return tdir
 
     obj_tar = guest.workdir / f"objective-9c-{ident}.tar"

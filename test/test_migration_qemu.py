@@ -287,23 +287,31 @@ def main():
         require(match is not None and match.group(1).strip() == "",
                 "old build directory already exists or could not be created: %s" % old_dir,
                 made)
-        # The old entry file gets its own stem: o9build unions the shared
-        # toolchain stdlib into the source directory, so two builds of the
-        # same stem can land on one file there.
+        # o9build binds the shared toolchain stdlib into the source directory
+        # with create permission, so outputs written next to a source outside
+        # /tmp would land in that shared stdlib. The old build therefore gets
+        # its own stem and an explicit output path in /tmp.
+        # o9build creates <dir>/stdlib after its bind when it is missing,
+        # which would also land in the shared stdlib; make it first.
+        guest.run("mkdir %s/stdlib" % old_dir, 30)
         for name in old_names:
             target = "oldircfs.o9" if name == "ircfs.o9" else name
             guest.run("cp %s/old_%s %s/%s" %
                       (guest.files, name, old_dir, target), 30)
 
         old_source = old_dir + "/oldircfs.o9"
-        old_binary = old_dir + "/oldircfs"
+        old_binary = "/tmp/o9irc-mig-oldircfs"
         new_source = "/tmp/ircfs.o9"
         new_binary = "/tmp/ircfs"
         for label, path in (("old ircfs", old_source),
                             ("profile probe", "/tmp/profile_probe.o9"),
                             ("new ircfs", new_source)):
-            build = guest.run("o9build %s" % path, 90)
-            stem = path[:-3]
+            if path == old_source:
+                build = guest.run("o9build %s %s" % (path, old_binary), 90)
+                stem = old_binary
+            else:
+                build = guest.run("o9build %s" % path, 90)
+                stem = path[:-3]
             require("built %s" % stem in build, "o9build failed for %s" % label, build)
         probe = guest.app("probe")
 
