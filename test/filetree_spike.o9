@@ -1,0 +1,239 @@
+// FileTree concurrency spike: live add/remove of mounted view subtrees.
+//
+// Each SpikeNet actor owns a FileTree registered as spike.slot.<N>. The
+// controller owns ONE root FileTree shared by every attach. Adding an id
+// creates networks/<id> with a live input file and mounts another actor's
+// registered tree there; removing it takes the mount down and removes the
+// directory while clients may still hold fids inside it. Kept as a
+// regression test for Phase 3 multi-network view mutation.
+import "string.o9";
+
+interface ViewController {
+    internal method FileTree display(string id, string caller);
+    internal method string readText(string id, string path);
+    internal method int64 writeText(string id, string path, int64 offset, string text, bool truncate);
+}
+
+// Reject ids that would escape or confuse a 9P path.
+function SpikeIdRaw(string id) bool {
+    bool out;
+    c {
+        uchar *p;
+        vlong i, n;
+
+        p = (uchar*)o9_string_data(id);
+        n = o9_string_len(id);
+        out = n > 0 && n <= 32;
+        for(i = 0; i < n; i++)
+            if(p[i] <= ' ' || p[i] == '/' || p[i] == 127)
+                out = 0;
+    }
+    return out;
+}
+
+// A fixed slot actor. Its tree is mounted under networks/<id> on demand.
+class SpikeNet {
+    private FileTree files;
+
+    method SpikeNet(int64 slot) {
+        files = new FileTree();
+        string number = intstr(slot);
+        string status = cat("slot ", cat(number, "\n"));
+        string name = cat("spike", cat(number, "\n"));
+        files.text("status", status, false);
+        files.text("name", name, false);
+        files.register(cat("spike.slot.", number));
+        status.dispose();
+        name.dispose();
+        number.dispose();
+    }
+}
+
+class SpikeViews {
+    ViewController;
+    private FileTree root;
+    private string table;
+
+    method SpikeViews() {
+        root = new FileTree();
+        root.dir("networks");
+        root.live("ctl", true);
+        root.live("list", false);
+        table = "";
+    }
+
+    // Every attach sees the same tree so state survives remounts.
+    internal method FileTree display(string id, string caller) {
+        return root;
+    }
+
+    internal method string readText(string id, string path) {
+        if(cmp(path, "list") == 0) {
+            // readText results are released by the 9P layer: return a copy.
+            return cat("", table);
+        }
+        return "";
+    }
+
+    internal method int64 writeText(string id, string path, int64 offset,
+                                    string text, bool truncate) {
+        if(cmp(path, "ctl") != 0) { return -1; }
+        // OTRUNC arrives as an empty write at offset zero; accept it so
+        // ordinary rc `> ctl` redirection can open the file.
+        if(truncate && len(text) == 0) { return 0; }
+        if(offset != 0) { return -1; }
+        string input = text;
+        bool ownsInput = false;
+        Task<int64> endsNewline = spawn StringEndsWithRaw(input, "\n");
+        if(endsNewline.take() != 0) {
+            Task<string> trimmed = spawn StringSliceRaw(input, 0, len(input) - 1);
+            input = trimmed.take();
+            ownsInput = true;
+        }
+        bool accepted = false;
+        Task<int64> addPrefix = spawn StringStartsWithRaw(input, "add ");
+        if(addPrefix.take() != 0) {
+            Task<string> idField = spawn StringFieldRaw(input, " ", 1);
+            Task<string> slotField = spawn StringFieldRaw(input, " ", 2);
+            Task<string> extraField = spawn StringFieldRaw(input, " ", 3);
+            string addId = idField.take();
+            string slot = slotField.take();
+            string extra = extraField.take();
+            if(len(extra) == 0) {
+                accepted = addNet(addId, slot);
+            }
+            extra.dispose();
+            addId.dispose();
+            slot.dispose();
+        } else {
+            Task<int64> removePrefix = spawn StringStartsWithRaw(input, "remove ");
+            if(removePrefix.take() != 0) {
+                Task<string> idField = spawn StringFieldRaw(input, " ", 1);
+                Task<string> extraField = spawn StringFieldRaw(input, " ", 2);
+                string removeId = idField.take();
+                string extra = extraField.take();
+                if(len(extra) == 0) {
+                    accepted = removeNet(removeId);
+                }
+                extra.dispose();
+                removeId.dispose();
+            }
+        }
+        if(ownsInput) { input.dispose(); }
+        if(accepted) { return len(text); }
+        return -1;
+    }
+
+    private method bool addNet(string id, string slot) {
+        Task<bool> valid = spawn SpikeIdRaw(id);
+        if(!valid.take()) { return false; }
+        if(cmp(slot, "0") != 0 && cmp(slot, "1") != 0 && cmp(slot, "2") != 0) {
+            return false;
+        }
+        if(idInTable(id)) { return false; }
+        string base = cat("networks/", id);
+        if(root.dir(base) < 0) {
+            base.dispose();
+            return false;
+        }
+        string inputPath = cat(base, "/input");
+        if(root.live(inputPath, true) < 0) {
+            inputPath.dispose();
+            root.remove(base);
+            base.dispose();
+            return false;
+        }
+        inputPath.dispose();
+        MountTable mounts = new MountTable();
+        mounts.view(base, cat("spike.slot.", slot), 1);
+        int64 applied = root.apply(mounts);
+        mounts.close();
+        if(applied < 0) {
+            string undo = cat(base, "/input");
+            root.remove(undo);
+            undo.dispose();
+            root.remove(base);
+            base.dispose();
+            return false;
+        }
+        base.dispose();
+        string row = cat(cat(id, "\t"), cat(slot, "\n"));
+        string next = cat(table, row);
+        row.dispose();
+        table.dispose();
+        table = next;
+        return true;
+    }
+
+    private method bool removeNet(string id) {
+        if(!idInTable(id)) { return false; }
+        string base = cat("networks/", id);
+        string inputPath = cat(base, "/input");
+        root.remove(inputPath);
+        inputPath.dispose();
+        MountTable mounts = new MountTable();
+        mounts.unmount(base);
+        int64 applied = root.apply(mounts);
+        mounts.close();
+        if(applied < 0) {
+            base.dispose();
+            return false;
+        }
+        int64 removed = root.remove(base);
+        base.dispose();
+        if(removed < 0) { return false; }
+        string next = tableWithout(table, id);
+        table.dispose();
+        table = next;
+        return true;
+    }
+
+    private method bool idInTable(string id) {
+        Task<int64> rowsTask = spawn StringCountRaw(table, "\n");
+        int64 rows = rowsTask.take();
+        int64 i = 0;
+        while(i < rows) {
+            Task<string> rowTask = spawn StringFieldRaw(table, "\n", i);
+            string row = rowTask.take();
+            Task<string> idTask = spawn StringFieldRaw(row, "\t", 0);
+            string rowId = idTask.take();
+            bool hit = len(rowId) > 0 && cmp(rowId, id) == 0;
+            rowId.dispose();
+            row.dispose();
+            if(hit) { return true; }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    private method string tableWithout(string source, string drop) {
+        string out = "";
+        Task<int64> rowsTask = spawn StringCountRaw(source, "\n");
+        int64 rows = rowsTask.take();
+        int64 i = 0;
+        while(i < rows) {
+            Task<string> rowTask = spawn StringFieldRaw(source, "\n", i);
+            string row = rowTask.take();
+            Task<string> idTask = spawn StringFieldRaw(row, "\t", 0);
+            string rowId = idTask.take();
+            if(len(rowId) > 0 && cmp(rowId, drop) != 0) {
+                string next = cat(out, cat(row, "\n"));
+                out.dispose();
+                out = next;
+            }
+            rowId.dispose();
+            row.dispose();
+            i = i + 1;
+        }
+        return out;
+    }
+}
+
+main {
+    SpikeNet net0 = new SpikeNet(0);
+    SpikeNet net1 = new SpikeNet(1);
+    SpikeNet net2 = new SpikeNet(2);
+    SpikeViews views = new SpikeViews();
+    viewController(views);
+    serve();
+}
