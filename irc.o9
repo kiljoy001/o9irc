@@ -50,6 +50,8 @@ function IrcLine(string fd, string line, string initialChannel) int64 {
 }
 
 function IrcReceive(string fd, string initialChannel, string initialNick) int64 {
+    Task<int64> opened = spawn IrcReaderOpenRaw(fd);
+    int64 reader = opened.take();
     string pending = "";
     int64 nickFallbacks = 0;
     bool registered = false;
@@ -57,12 +59,14 @@ function IrcReceive(string fd, string initialChannel, string initialNick) int64 
     Task<string> crtext = spawn BytesAppendRaw("", crbyte);
     string crchar = crtext.take();
     while(true) {
-        Task<string> incoming = spawn NetReadRaw(fd, 2048);
+        Task<string> incoming = spawn IrcReaderReadRaw(reader, 2048);
         string chunk = incoming.take();
         if(len(chunk) == 0) {
             print("irc: connection closed\n");
             pending.dispose();
             crchar.dispose();
+            Task<int64> closed = spawn IrcReaderCloseRaw(reader);
+            closed.take();
             return 0;
         }
         string joined = cat(pending, chunk);
@@ -115,6 +119,8 @@ function IrcReceive(string fd, string initialChannel, string initialNick) int64 
                 if(handledResult < 0) {
                     pending.dispose();
                     crchar.dispose();
+                    Task<int64> closed = spawn IrcReaderCloseRaw(reader);
+                    closed.take();
                     return -1;
                 }
             } else {
@@ -127,6 +133,8 @@ function IrcReceive(string fd, string initialChannel, string initialNick) int64 
             print("irc: server line too long\n");
             pending.dispose();
             crchar.dispose();
+            Task<int64> closed = spawn IrcReaderCloseRaw(reader);
+            closed.take();
             return -1;
         }
     }
@@ -152,6 +160,8 @@ main {
         if(len(fd) == 0) {
             print("irc: cannot dial ", address, "\n");
         } else {
+            Task<int64> stdinOpened = spawn IrcReaderOpenRaw("0");
+            int64 stdinReader = stdinOpened.take();
             string nickRequest = cat("NICK ", nick);
             Task<bool> registrationNick = spawn IrcSend(fd, nickRequest);
             registrationNick.take();
@@ -166,7 +176,8 @@ main {
             print("irc: connected; /join, /msg, /nick, /quit; plain text sends to ", channel, "\n");
             bool done = false;
             while(!done) {
-                string input = readline();
+                Task<string> console = spawn IrcReaderLineRaw(stdinReader);
+                string input = console.take();
                 if(len(input) == 0) {
                     input.dispose();
                     done = true;
@@ -234,6 +245,8 @@ main {
                     input.dispose();
                 }
             }
+            Task<int64> stdinClose = spawn IrcReaderCloseRaw(stdinReader);
+            stdinClose.take();
             Task<int64> close = spawn NetCloseRaw(fd);
             close.take();
         }

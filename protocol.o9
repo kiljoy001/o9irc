@@ -86,3 +86,146 @@ function IrcNickFallbackRaw(string base, int64 attempt) string {
     }
     return out;
 }
+
+// Reads go through a libthread I/O proc because every task shares one proc
+// since o9c 0.3.1, so a plain blocking read() would stop the terminal and the
+// socket at once.
+function IrcReaderOpenRaw(string token) int64 {
+    int64 out;
+    c {
+        struct IrcReader {
+            Ioproc *io;
+            int fd;
+            int used;
+            char pending[8192];
+        };
+        struct IrcReader *r;
+        char *tok;
+
+        out = 0;
+        tok = o9_string_data(token);
+        if(tok != nil && tok[0] != '\0'){
+            r = mallocz(sizeof *r, 1);
+            if(r != nil){
+                r->io = ioproc();
+                if(r->io == nil){
+                    free(r);
+                } else {
+                    r->fd = atoi(tok);
+                    r->used = 0;
+                    out = (uintptr)r;
+                }
+            }
+        }
+    }
+    return out;
+}
+
+function IrcReaderReadRaw(int64 reader, int64 max) string {
+    string out;
+    c {
+        struct IrcReader {
+            Ioproc *io;
+            int fd;
+            int used;
+            char pending[8192];
+        };
+        struct IrcReader *r;
+        long n, want;
+
+        out = o9_string_new("", 0);
+        r = (struct IrcReader*)(uintptr)reader;
+        if(r != nil){
+            if(r->used > 0){
+                o9_string_release(out);
+                out = o9_string_new(r->pending, r->used);
+                r->used = 0;
+            } else {
+                want = max;
+                if(want < 1)
+                    want = 1;
+                if(want > 8192)
+                    want = 8192;
+                n = ioread(r->io, r->fd, r->pending, want);
+                if(n > 0){
+                    o9_string_release(out);
+                    out = o9_string_new(r->pending, n);
+                }
+            }
+        }
+    }
+    return out;
+}
+
+function IrcReaderLineRaw(int64 reader) string {
+    string out;
+    c {
+        struct IrcReader {
+            Ioproc *io;
+            int fd;
+            int used;
+            char pending[8192];
+        };
+        struct IrcReader *r;
+        char *end;
+        long n, size;
+
+        out = o9_string_new("", 0);
+        r = (struct IrcReader*)(uintptr)reader;
+        if(r != nil){
+            for(;;){
+                end = memchr(r->pending, '\n', r->used);
+                if(end != nil){
+                    size = end - r->pending;
+                    n = size + 1;
+                    if(size > 0 && r->pending[size-1] == '\r')
+                        size--;
+                    if(size > 0){
+                        o9_string_release(out);
+                        out = o9_string_new(r->pending, size);
+                        r->used -= n;
+                        memmove(r->pending, r->pending + n, r->used);
+                        break;
+                    }
+                    r->used -= n;
+                    memmove(r->pending, r->pending + n, r->used);
+                    continue;
+                }
+                if(r->used == sizeof r->pending){
+                    r->used = 0;
+                    break;
+                }
+                n = ioread(r->io, r->fd, r->pending + r->used,
+                    sizeof r->pending - r->used);
+                if(n <= 0){
+                    r->used = 0;
+                    break;
+                }
+                r->used += n;
+            }
+        }
+    }
+    return out;
+}
+
+function IrcReaderCloseRaw(int64 reader) int64 {
+    int64 out;
+    c {
+        struct IrcReader {
+            Ioproc *io;
+            int fd;
+            int used;
+            char pending[8192];
+        };
+        struct IrcReader *r;
+
+        out = 0;
+        r = (struct IrcReader*)(uintptr)reader;
+        if(r != nil){
+            if(r->io != nil)
+                closeioproc(r->io);
+            free(r);
+        }
+    }
+    return out;
+}
