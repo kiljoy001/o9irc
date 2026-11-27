@@ -240,6 +240,46 @@ function IrcUiTreeRowRaw(string tree, int64 row, int64 field) string {
     return out;
 }
 
+// Write a network menu action to the view. Returns a notice string, or "".
+function IrcUiNetworkWriteRaw(int64 action, string base, string inputPath, string id) string {
+    string out = "";
+    if(action == 2) {
+        string path = cat(base, "connect");
+        Task<int64> written = spawn IrcUiWriteInputRaw(path, "connect\n");
+        if(written.take() < 0) { out = "network connect rejected"; }
+        path.dispose();
+    } else if(action == 3) {
+        string path = cat(base, "disconnect");
+        Task<int64> written = spawn IrcUiWriteInputRaw(path, "disconnect\n");
+        if(written.take() < 0) { out = "network disconnect rejected"; }
+        path.dispose();
+    } else if(action == 4) {
+        if(cmp(id, "default") == 0) {
+            out = "the default network cannot be removed";
+        } else {
+            string command = cat(cat("remove\t", id), "\n");
+            Task<int64> written = spawn IrcUiWriteInputRaw(inputPath, command);
+            if(written.take() < 0) { out = "network removal rejected"; }
+            command.dispose();
+        }
+    }
+    return out;
+}
+
+// 2 = network root row, 3 = conversation row, 5 = empty tree area.
+function IrcUiClickKindRaw(string net, string key) int64 {
+    int64 out;
+    c {
+        if(o9_string_len(net) == 0)
+            out = 5;
+        else if(o9_string_len(key) == 0)
+            out = 2;
+        else
+            out = 3;
+    }
+    return out;
+}
+
 // Keep the identity distinct from the controls without changing Rio's
 // familiar text and menu behavior. Fall back to the active font if needed.
 function IrcUiTitleRaw(int64 canvas, string label, int64 x, int64 y) int64 {
@@ -840,6 +880,42 @@ function IrcUiHitChatRaw(string value, int64 width, int64 height, int64 back,
     int64 result = hit.await();
     c { o9_task_close(hit); }
     return result;
+}
+
+// Resolve which transcript a chat click lands on and return its hit index.
+function IrcUiSelectionHitRaw(string transcript, string statuslog, bool statusView,
+                             int64 channelBack, int64 statusBack, int64 width,
+                             int64 height, int64 x, int64 y) int64 {
+    string visible = transcript;
+    int64 back = channelBack;
+    if(statusView) { visible = statuslog; back = statusBack; }
+    Task<int64> hit = spawn IrcUiHitChatRaw(visible, width - 340, height - 184,
+                                            back, x, y);
+    return hit.take();
+}
+
+// Send the current input line. Returns "" when it was accepted, otherwise the
+// line to keep so the caller can report the rejection.
+function IrcUiSubmitInputRaw(string inputPath, string input, string selectedName) string {
+    string command = cat("say ", input);
+    if(len(selectedName) > 0) {
+        command.dispose();
+        command = cat(cat(cat("msg ", selectedName), " "), input);
+    }
+    Task<int64> slash = spawn StringStartsWithRaw(input, "/");
+    if(slash.take() != 0) {
+        Task<string> withoutSlash = spawn StringSliceRaw(input, 1, len(input) - 1);
+        command.dispose();
+        command = withoutSlash.take();
+    }
+    string framed = cat(command, "\n");
+    Task<int64> written = spawn IrcUiWriteInputRaw(inputPath, framed);
+    int64 writeResult = written.take();
+    framed.dispose();
+    command.dispose();
+    string kept = "";
+    if(writeResult < 0) { kept = cat(input, ""); }
+    return kept;
 }
 
 // Draw the static chrome, room/topic labels, conversation tree, nick list,
@@ -2010,6 +2086,15 @@ function IrcUiRun() int64 {
         bool labelsScrolling = false;
         int64 labelTick = 0;
         int64 timerTicks = 0;
+        int64 menuAction = -1;
+        int64 netAction = -1;
+        int64 clickAction = 0;
+        string clickNet = "";
+        string clickKey = "";
+        string clickLabel = "";
+        int64 nickIndex = -1;
+        bool copyRequest = false;
+        bool submitFailed = false;
         bool running = true;
         while(running) {
             if(running) {
@@ -2095,11 +2180,9 @@ function IrcUiRun() int64 {
                         selectionPending = true;
                         selectionDirty = true;
                         if(!pressed) {
-                            string visible = transcript;
-                            int64 back = channelBack;
-                            if(statusView) { visible = statuslog; back = statusBack; }
-                            Task<int64> hit = spawn IrcUiHitChatRaw(visible, width - 340,
-                                height - 184, back, x, y);
+                            Task<int64> hit = spawn IrcUiSelectionHitRaw(transcript,
+                                statuslog, statusView, channelBack, statusBack,
+                                width, height, x, y);
                             selectionEnd = hit.take();
                             selecting = false;
                             selectionPending = false;
@@ -2107,7 +2190,7 @@ function IrcUiRun() int64 {
                             selectionDirty = false;
                         }
                     }
-                    bool copySelected = middlePressed && inChat;
+                    if(middlePressed && inChat) { copyRequest = true; }
                     bool menuClick = pressed && !mouseDown && y >= 6 && y < 34 && x >= 94 && x < 260;
                     bool contextClick = rightPressed;
                     bool usedMenu = false;
@@ -2117,137 +2200,20 @@ function IrcUiRun() int64 {
                         Task<int64> picked = spawn DrawMenuHitRaw(canvas, button, x, y, buttons, 8,
                             "connection setup", "status view", "join channel", "change nick",
                             "message nick", "quit IRC", "network...", "copy selection");
-                        int64 choice = picked.take();
-                        if(choice == 0) {
-                            setup.clearFields();
-                            setup.load(profilePath);
-                            setup.show();
-                            setupDirty = true;
-                        } else if(choice == 1) {
-                            if(!statusView) {
-                                if(len(selectedKey) > 0) {
-                                    string ck = cat(cat(cat("c:", selectedNetwork), "/"),
-                                                    selectedKey);
-                                    scrolls[ck] = channelBack;
-                                    ck.dispose();
-                                }
-                                statusView = true;
-                                string sk = cat("s:", selectedNetwork);
-                                if(scrolls.Has(sk)) { statusBack = scrolls[sk]; }
-                                else { statusBack = 0; }
-                                sk.dispose();
-                            }
-                            selectionStart = -1;
-                            selectionEnd = -1;
-                            selecting = false;
-                            dirty = true;
-                        } else if(choice == 2) {
-                            input.dispose();
-                            input = "/join #";
-                            inputDirty = true;
-                        } else if(choice == 3) {
-                            input.dispose();
-                            input = "/nick ";
-                            inputDirty = true;
-                        } else if(choice == 4) {
-                            input.dispose();
-                            input = "/msg ";
-                            inputDirty = true;
-                        } else if(choice == 5) {
-                            Task<int64> written = spawn IrcUiWriteInputRaw(inputPath, "quit\n");
-                            if(written.take() < 0) {
-                                connection.dispose();
-                                connection = "quit rejected by 9P view";
-                            }
-                            dirty = true;
-                        } else if(choice == 6) {
+                        menuAction = picked.take();
+                        if(menuAction == 6) {
                             Task<int64> networkPicked = spawn DrawMenuHitRaw(canvas, button,
                                 x, y, buttons, 7, "add network", "edit network",
                                 "connect", "disconnect", "remove network",
                                 "next network", "cancel", "");
-                            int64 networkChoice = networkPicked.take();
-                            if(networkChoice == 0) {
-                                setup.showAdd();
-                                setupDirty = true;
-                            } else if(networkChoice == 1) {
-                                setup.clearFields();
-                                setup.load(profilePath);
-                                setup.show();
-                                setupDirty = true;
-                            } else if(networkChoice == 2) {
-                                string connectPath = cat(base, "connect");
-                                Task<int64> connected = spawn IrcUiWriteInputRaw(
-                                    connectPath, "connect\n");
-                                if(connected.take() < 0) {
-                                    notice.dispose();
-                                    notice = "network connect rejected";
-                                }
-                                connectPath.dispose();
-                                dirty = true;
-                            } else if(networkChoice == 3) {
-                                string disconnectPath = cat(base, "disconnect");
-                                Task<int64> disconnected = spawn IrcUiWriteInputRaw(
-                                    disconnectPath, "disconnect\n");
-                                if(disconnected.take() < 0) {
-                                    notice.dispose();
-                                    notice = "network disconnect rejected";
-                                }
-                                disconnectPath.dispose();
-                                dirty = true;
-                            } else if(networkChoice == 4) {
-                                if(cmp(selectedNetwork, "default") == 0) {
-                                    notice.dispose();
-                                    notice = "the default network cannot be removed";
-                                } else {
-                                    string removeCommand = cat(cat("remove\t",
-                                                                  selectedNetwork), "\n");
-                                    Task<int64> removed = spawn IrcUiWriteInputRaw(
-                                        networkInputPath, removeCommand);
-                                    if(removed.take() < 0) {
-                                        notice.dispose();
-                                        notice = "network removal rejected";
-                                    }
-                                    removeCommand.dispose();
-                                }
-                                dirty = true;
-                            } else if(networkChoice == 5) {
-                                Task<string> nextNetwork = spawn IrcUiNextNetworkRaw(networks,
-                                                                                    selectedNetwork);
-                                string nextId = nextNetwork.take();
-                                if(len(nextId) > 0 && cmp(nextId, selectedNetwork) != 0) {
-                                    pendingNetwork.dispose();
-                                    pendingNetwork = cat(nextId, "");
-                                    pendingKey.dispose(); pendingKey = "";
-                                    pendingName.dispose(); pendingName = "";
-                                    pendingStatus = false;
-                                }
-                                nextId.dispose();
-                            }
-                        } else if(choice == 7) {
-                            copySelected = true;
+                            netAction = networkPicked.take();
                         }
                         usedMenu = true;
                         dirty = true;
                     } else if(pressed && !mouseDown) {
                         if((y >= 40 && y < 68 && x >= 6 && x < 96) ||
                            (y >= 102 && y < 128 && x >= 18 && x < 170)) {
-                            if(!statusView) {
-                                if(len(selectedKey) > 0) {
-                                    string ck = cat(cat(cat("c:", selectedNetwork), "/"),
-                                                    selectedKey);
-                                    scrolls[ck] = channelBack;
-                                    ck.dispose();
-                                }
-                                statusView = true;
-                                string sk = cat("s:", selectedNetwork);
-                                if(scrolls.Has(sk)) { statusBack = scrolls[sk]; }
-                                else { statusBack = 0; }
-                                sk.dispose();
-                            }
-                            selectionStart = -1;
-                            selectionEnd = -1;
-                            selecting = false;
-                            dirty = true;
+                            clickAction = 1;
                         } else if(y >= 156 && y < height - 68 && x >= 18 && x < 170) {
                             int64 row = (y - 156) / 22;
                             Task<string> rowNet = spawn IrcUiTreeRowRaw(tree, row, 0);
@@ -2256,115 +2222,17 @@ function IrcUiRun() int64 {
                             string clickedNet = rowNet.take();
                             string clickedKey = rowKey.take();
                             string clickedLabel = rowLabel.take();
-                            if(len(clickedNet) > 0) {
-                                // Save the scroll of the view we are leaving.
-                                if(statusView) {
-                                    string sk = cat("s:", selectedNetwork);
-                                    scrolls[sk] = statusBack;
-                                    sk.dispose();
-                                } else if(len(selectedKey) > 0) {
-                                    string ck = cat(cat(cat("c:", selectedNetwork), "/"),
-                                                    selectedKey);
-                                    scrolls[ck] = channelBack;
-                                    ck.dispose();
-                                }
-                                if(len(clickedKey) == 0) {
-                                    if(cmp(clickedNet, selectedNetwork) == 0) {
-                                        statusView = true;
-                                        string sk = cat("s:", selectedNetwork);
-                                        if(scrolls.Has(sk)) { statusBack = scrolls[sk]; }
-                                        else { statusBack = 0; }
-                                        sk.dispose();
-                                    } else {
-                                        pendingNetwork.dispose();
-                                        pendingNetwork = cat(clickedNet, "");
-                                        pendingKey.dispose(); pendingKey = "";
-                                        pendingName.dispose(); pendingName = "";
-                                        pendingStatus = true;
-                                    }
-                                } else {
-                                    if(cmp(clickedNet, selectedNetwork) == 0) {
-                                        selectedKey.dispose();
-                                        selectedKey = cat(clickedKey, "");
-                                        selectedName.dispose();
-                                        selectedName = cat(clickedLabel, "");
-                                        statusView = false;
-                                        string ck = cat(cat(cat("c:", selectedNetwork), "/"),
-                                                        selectedKey);
-                                        if(scrolls.Has(ck)) { channelBack = scrolls[ck]; }
-                                        else { channelBack = 0; }
-                                        ck.dispose();
-                                    } else {
-                                        pendingNetwork.dispose();
-                                        pendingNetwork = cat(clickedNet, "");
-                                        pendingKey.dispose();
-                                        pendingKey = cat(clickedKey, "");
-                                        pendingName.dispose();
-                                        pendingName = cat(clickedLabel, "");
-                                        pendingStatus = false;
-                                    }
-                                }
-                            }
-                            clickedNet.dispose();
-                            clickedKey.dispose();
-                            clickedLabel.dispose();
-                            selectionStart = -1;
-                            selectionEnd = -1;
-                            selecting = false;
-                            dirty = true;
+                            Task<int64> kindTask = spawn IrcUiClickKindRaw(clickedNet,
+                                                                          clickedKey);
+                            clickAction = kindTask.take();
+                            clickNet.dispose(); clickNet = clickedNet;
+                            clickKey.dispose(); clickKey = clickedKey;
+                            clickLabel.dispose(); clickLabel = clickedLabel;
                         } else if(y >= 40 && y < 68 && x >= 96 && x < width - 12) {
-                            if(statusView) {
-                                string sk = cat("s:", selectedNetwork);
-                                scrolls[sk] = statusBack;
-                                sk.dispose();
-                                statusView = false;
-                                if(len(selectedKey) > 0) {
-                                    string ck = cat(cat(cat("c:", selectedNetwork), "/"),
-                                                    selectedKey);
-                                    if(scrolls.Has(ck)) { channelBack = scrolls[ck]; }
-                                    else { channelBack = 0; }
-                                    ck.dispose();
-                                } else {
-                                    channelBack = 0;
-                                }
-                            }
-                            selectionStart = -1;
-                            selectionEnd = -1;
-                            selecting = false;
-                            dirty = true;
+                            clickAction = 4;
                         } else if(y >= 112 && y < height - 72 && x >= width - 154 && x < width - 12) {
-                            int64 index = (y - 118) / 18;
-                            Task<string> field = spawn StringFieldRaw(nicks, "\n", index);
-                            string rawWho = field.take();
-                            Task<string> trimmed = spawn StringTrimRaw(rawWho);
-                            string who = trimmed.take();
-                            rawWho.dispose();
-                            if(len(who) > 0) {
-                                Task<int64> op = spawn StringStartsWithRaw(who, "@");
-                                Task<int64> voice = spawn StringStartsWithRaw(who, "+");
-                                int64 prefixOp = op.take();
-                                int64 prefixVoice = voice.take();
-                                if(prefixOp != 0 || prefixVoice != 0) {
-                                    Task<string> bare = spawn StringSliceRaw(who, 1, len(who) - 1);
-                                    string bareText = bare.take();
-                                    who.dispose();
-                                    who = bareText;
-                                }
-                                input.dispose();
-                                input = cat(cat("/msg ", who), " ");
-                                who.dispose();
-                                inputDirty = true;
-                            } else {
-                                who.dispose();
-                            }
+                            nickIndex = (y - 118) / 18;
                         }
-                    }
-                    if(copySelected && selectionStart >= 0 && selectionStart != selectionEnd) {
-                        string visible = transcript;
-                        if(statusView) { visible = statuslog; }
-                        Task<int64> copied = spawn IrcUiCopySelectionRaw(visible,
-                            selectionStart, selectionEnd);
-                        copied.take();
                     }
                     if(usedMenu) {
                         mouseDown = false;
@@ -2412,30 +2280,12 @@ function IrcUiRun() int64 {
                         }
                     } else if(key == 10 || key == 13) {
                         if(len(input) > 0) {
-                            string command = cat("say ", input);
-                            if(len(selectedName) > 0) {
-                                command.dispose();
-                                command = cat(cat(cat("msg ", selectedName), " "), input);
-                            }
-                            Task<int64> slash = spawn StringStartsWithRaw(input, "/");
-                            if(slash.take() != 0) {
-                                Task<string> withoutSlash = spawn StringSliceRaw(input, 1, len(input) - 1);
-                                command.dispose();
-                                command = withoutSlash.take();
-                            }
-                            string framed = cat(command, "\n");
-                            Task<int64> written = spawn IrcUiWriteInputRaw(inputPath, framed);
-                            int64 writeResult = written.take();
-                            framed.dispose();
-                            command.dispose();
-                            if(writeResult < 0) {
-                                connection.dispose();
-                                connection = "command rejected by 9P view";
-                                dirty = true;
-                            } else {
-                                input.dispose();
-                                input = "";
-                            }
+                            Task<string> kept = spawn IrcUiSubmitInputRaw(inputPath,
+                                input, selectedName);
+                            string keptInput = kept.take();
+                            submitFailed = len(keptInput) > 0;
+                            input.dispose();
+                            input = keptInput;
                             inputDirty = true;
                         }
                     } else if(key >= 32 && key <= 126) {
@@ -2446,6 +2296,12 @@ function IrcUiRun() int64 {
                         inputDirty = true;
                     }
                 }
+                if(submitFailed) {
+                    connection.dispose();
+                    connection = "command rejected by 9P view";
+                    dirty = true;
+                    submitFailed = false;
+                }
                 if(kind == 3) {
                     width = (eventCode >> 9) & 2047;
                     height = (eventCode >> 20) & 2047;
@@ -2454,6 +2310,206 @@ function IrcUiRun() int64 {
                     basePainted = false;
                     dirty = true;
                 }
+            }
+            if(menuAction >= 0) {
+                if(menuAction == 0) {
+                    setup.clearFields();
+                    setup.load(profilePath);
+                    setup.show();
+                    setupDirty = true;
+                } else if(menuAction == 1) {
+                    if(!statusView) {
+                        if(len(selectedKey) > 0) {
+                            string ck = cat(cat(cat("c:", selectedNetwork), "/"),
+                                            selectedKey);
+                            scrolls[ck] = channelBack;
+                            ck.dispose();
+                        }
+                        statusView = true;
+                        string sk = cat("s:", selectedNetwork);
+                        if(scrolls.Has(sk)) { statusBack = scrolls[sk]; }
+                        else { statusBack = 0; }
+                        sk.dispose();
+                    }
+                    selectionStart = -1;
+                    selectionEnd = -1;
+                    selecting = false;
+                } else if(menuAction == 2) {
+                    input.dispose();
+                    input = "/join #";
+                    inputDirty = true;
+                } else if(menuAction == 3) {
+                    input.dispose();
+                    input = "/nick ";
+                    inputDirty = true;
+                } else if(menuAction == 4) {
+                    input.dispose();
+                    input = "/msg ";
+                    inputDirty = true;
+                } else if(menuAction == 5) {
+                    Task<int64> written = spawn IrcUiWriteInputRaw(inputPath, "quit\n");
+                    if(written.take() < 0) {
+                        connection.dispose();
+                        connection = "quit rejected by 9P view";
+                    }
+                } else if(menuAction == 6) {
+                    if(netAction == 0) {
+                        setup.showAdd();
+                        setupDirty = true;
+                    } else if(netAction == 1) {
+                        setup.clearFields();
+                        setup.load(profilePath);
+                        setup.show();
+                        setupDirty = true;
+                    } else if(netAction == 2 || netAction == 3 || netAction == 4) {
+                        Task<string> noteTask = spawn IrcUiNetworkWriteRaw(netAction, base,
+                                                                          networkInputPath,
+                                                                          selectedNetwork);
+                        string note = noteTask.take();
+                        if(len(note) > 0) {
+                            notice.dispose();
+                            notice = note;
+                        } else {
+                            note.dispose();
+                        }
+                    } else if(netAction == 5) {
+                        Task<string> nextNetwork = spawn IrcUiNextNetworkRaw(networks,
+                                                                            selectedNetwork);
+                        string nextId = nextNetwork.take();
+                        if(len(nextId) > 0 && cmp(nextId, selectedNetwork) != 0) {
+                            pendingNetwork.dispose();
+                            pendingNetwork = cat(nextId, "");
+                            pendingKey.dispose(); pendingKey = "";
+                            pendingName.dispose(); pendingName = "";
+                            pendingStatus = false;
+                        }
+                        nextId.dispose();
+                    }
+                } else if(menuAction == 7) {
+                    copyRequest = true;
+                }
+                menuAction = -1;
+                netAction = -1;
+                dirty = true;
+            }
+            if(clickAction != 0) {
+                if(clickAction == 1 ||
+                   (clickAction == 2 && cmp(clickNet, selectedNetwork) == 0)) {
+                    if(!statusView) {
+                        if(len(selectedKey) > 0) {
+                            string ck = cat(cat(cat("c:", selectedNetwork), "/"),
+                                            selectedKey);
+                            scrolls[ck] = channelBack;
+                            ck.dispose();
+                        }
+                        statusView = true;
+                        string sk = cat("s:", selectedNetwork);
+                        if(scrolls.Has(sk)) { statusBack = scrolls[sk]; }
+                        else { statusBack = 0; }
+                        sk.dispose();
+                    }
+                } else if(clickAction == 2) {
+                    if(statusView) {
+                        string sk = cat("s:", selectedNetwork);
+                        scrolls[sk] = statusBack;
+                        sk.dispose();
+                    } else if(len(selectedKey) > 0) {
+                        string ck = cat(cat(cat("c:", selectedNetwork), "/"),
+                                        selectedKey);
+                        scrolls[ck] = channelBack;
+                        ck.dispose();
+                    }
+                    pendingNetwork.dispose();
+                    pendingNetwork = cat(clickNet, "");
+                    pendingKey.dispose(); pendingKey = "";
+                    pendingName.dispose(); pendingName = "";
+                    pendingStatus = true;
+                } else if(clickAction == 3) {
+                    if(statusView) {
+                        string sk = cat("s:", selectedNetwork);
+                        scrolls[sk] = statusBack;
+                        sk.dispose();
+                    } else if(len(selectedKey) > 0) {
+                        string ck = cat(cat(cat("c:", selectedNetwork), "/"),
+                                        selectedKey);
+                        scrolls[ck] = channelBack;
+                        ck.dispose();
+                    }
+                    if(cmp(clickNet, selectedNetwork) == 0) {
+                        selectedKey.dispose();
+                        selectedKey = cat(clickKey, "");
+                        selectedName.dispose();
+                        selectedName = cat(clickLabel, "");
+                        statusView = false;
+                        string ck = cat(cat(cat("c:", selectedNetwork), "/"),
+                                        selectedKey);
+                        if(scrolls.Has(ck)) { channelBack = scrolls[ck]; }
+                        else { channelBack = 0; }
+                        ck.dispose();
+                    } else {
+                        pendingNetwork.dispose();
+                        pendingNetwork = cat(clickNet, "");
+                        pendingKey.dispose();
+                        pendingKey = cat(clickKey, "");
+                        pendingName.dispose();
+                        pendingName = cat(clickLabel, "");
+                        pendingStatus = false;
+                    }
+                } else if(clickAction == 4) {
+                    if(statusView) {
+                        string sk = cat("s:", selectedNetwork);
+                        scrolls[sk] = statusBack;
+                        sk.dispose();
+                        statusView = false;
+                        channelBack = 0;
+                        string ck = cat(cat(cat("c:", selectedNetwork), "/"),
+                                        selectedKey);
+                        if(scrolls.Has(ck)) { channelBack = scrolls[ck]; }
+                        ck.dispose();
+                    }
+                }
+                selectionStart = -1;
+                selectionEnd = -1;
+                selecting = false;
+                dirty = true;
+                clickAction = 0;
+                clickNet.dispose(); clickNet = "";
+                clickKey.dispose(); clickKey = "";
+                clickLabel.dispose(); clickLabel = "";
+            }
+            if(nickIndex >= 0) {
+                Task<string> field = spawn StringFieldRaw(nicks, "\n", nickIndex);
+                string rawWho = field.take();
+                Task<string> trimmed = spawn StringTrimRaw(rawWho);
+                string who = trimmed.take();
+                rawWho.dispose();
+                if(len(who) > 0) {
+                    Task<int64> op = spawn StringStartsWithRaw(who, "@");
+                    Task<int64> voice = spawn StringStartsWithRaw(who, "+");
+                    int64 prefixOp = op.take();
+                    int64 prefixVoice = voice.take();
+                    if(prefixOp != 0 || prefixVoice != 0) {
+                        Task<string> bare = spawn StringSliceRaw(who, 1, len(who) - 1);
+                        string bareText = bare.take();
+                        who.dispose();
+                        who = bareText;
+                    }
+                    input.dispose();
+                    input = cat(cat("/msg ", who), " ");
+                    inputDirty = true;
+                }
+                who.dispose();
+                nickIndex = -1;
+            }
+            if(copyRequest) {
+                if(selectionStart >= 0 && selectionStart != selectionEnd) {
+                    string visible = transcript;
+                    if(statusView) { visible = statuslog; }
+                    Task<int64> copied = spawn IrcUiCopySelectionRaw(visible,
+                        selectionStart, selectionEnd);
+                    copied.take();
+                }
+                copyRequest = false;
             }
             if(!(setup.visible() && setup.adding) && setup.load(profilePath)) {
                 if(setup.visible()) { setupDirty = true; }
