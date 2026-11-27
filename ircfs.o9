@@ -110,66 +110,6 @@ function IrcTrailingRaw(string payload) string {
     return out;
 }
 
-// The network pump has one reader. Keep incomplete frames in one bounded
-// buffer so receiving a line does not create an actor for every slice.
-function IrcReadLineRaw(string token, int64 generation) string {
-    string out;
-    c {
-        static char pending[8192];
-        static int used, previous = -1;
-        static vlong previousGen = -1;
-        char *end, *name;
-        int fd, n, size;
-
-        out = o9_string_from_c("");
-        name = o9_string_cstr(token);
-        if(name != nil){
-            fd = atoi(name);
-            free(name);
-            if(generation != previousGen){
-                used = 0;
-                previous = -1;
-                previousGen = generation;
-            }
-            if(fd != previous){
-                used = 0;
-                previous = fd;
-            }
-            for(;;){
-                end = memchr(pending, '\n', used);
-                if(end != nil){
-                    size = end - pending;
-                    n = size + 1;
-                    if(size > 0 && pending[size-1] == '\r')
-                        size--;
-                    if(size > 0){
-                        o9_string_release(out);
-                        out = o9_string_new(pending, size);
-                    }
-                    used -= n;
-                    memmove(pending, pending + n, used);
-                    if(size > 0)
-                        break;
-                    continue;
-                }
-                if(used == sizeof pending){
-                    used = 0;
-                    previous = -1;
-                    break;
-                }
-                n = read(fd, pending + used, sizeof pending - used);
-                if(n <= 0){
-                    used = 0;
-                    previous = -1;
-                    break;
-                }
-                used += n;
-            }
-        }
-    }
-    return out;
-}
-
 function IrcFormatChatRaw(string stamp, string sender, string body) string {
     string out;
     c {
@@ -293,6 +233,46 @@ function IrcProfileSaveRaw(string path, string value) bool {
     return out;
 }
 
+// Plain TCP dial through a temporary I/O proc so name lookup and connect do
+// not stall the other service tasks. Same result contract as NetDialRaw.
+function IrcDialRaw(string address) string {
+    string out;
+    c {
+        char *addr;
+        char dir[128];
+        char buf[192];
+        Ioproc *io;
+        int fd, cfd;
+
+        out = o9_string_new("", 0);
+        addr = o9_string_data(address);
+        if(addr[0] != '\0'){
+            io = ioproc();
+            if(io != nil){
+                cfd = -1;
+                dir[0] = '\0';
+                if(addr[0] == '/')
+                    fd = open(addr, ORDWR);
+                else {
+                    fd = iodial(io, addr, nil, dir, &cfd);
+                    if(cfd >= 0)
+                        close(cfd);
+                }
+                closeioproc(io);
+                if(fd >= 0){
+                    if(dir[0] != '\0')
+                        snprint(buf, sizeof buf, "%d\n%s", fd, dir);
+                    else
+                        snprint(buf, sizeof buf, "%d", fd);
+                    o9_string_release(out);
+                    out = o9_string_from_c(buf);
+                }
+            }
+        }
+    }
+    return out;
+}
+
 // tlsClient consumes the TCP descriptor on success. Its returned descriptor
 // carries plaintext IRC bytes through the kernel TLS device. A connection is
 // usable only when its presented certificate matches the trusted-keys file.
@@ -305,6 +285,7 @@ function IrcDialTLSRaw(string address, string host, string trustPath) string {
         char statusPath[64], status[512], *versionText;
         int raw, data, statusfd, n;
         long version;
+        Ioproc *io;
         TLSconn conn;
         Thumbprint *thumb;
 
@@ -314,6 +295,7 @@ function IrcDialTLSRaw(string address, string host, string trustPath) string {
         file = o9_string_cstr(trustPath);
         raw = -1;
         data = -1;
+        io = nil;
         thumb = nil;
         memset(&conn, 0, sizeof conn);
         if(file == nil || file[0] != '/' || access(file, AREAD) < 0){
@@ -327,7 +309,10 @@ function IrcDialTLSRaw(string address, string host, string trustPath) string {
             out = o9_string_from_c("error:TLS trusted-keys file could not be loaded");
             goto irctlsdone;
         }
-        if(addr == nil || server == nil || (raw = dial(addr, nil, nil, nil)) < 0)
+        if(addr == nil || server == nil)
+            goto irctlsdone;
+        io = ioproc();
+        if(io == nil || (raw = iodial(io, addr, nil, nil, nil)) < 0)
             goto irctlsdone;
         conn.serverName = server;
         data = tlsClient(raw, &conn);
@@ -361,6 +346,7 @@ function IrcDialTLSRaw(string address, string host, string trustPath) string {
     irctlsdone:
         if(data >= 0) close(data);
         if(raw >= 0) close(raw);
+        if(io != nil) closeioproc(io);
         free(conn.cert);
         free(conn.sessionID);
         if(thumb != nil) freeThumbprints(thumb);
@@ -2657,11 +2643,19 @@ function IrcWatchdog(string slot, int64 gen) int64 {
 
 function IrcPump(string slot, string fd, int64 gen) int64 {
     IrcNetwork network = lookup(slot);
+    Task<int64> opened = spawn IrcReaderOpenRaw(fd);
+    int64 reader = opened.take();
+    if(reader == 0) {
+        network.linkLost(gen, "connection closed");
+        return 0;
+    }
     while(true) {
-        Task<string> read = spawn IrcReadLineRaw(fd, gen);
+        Task<string> read = spawn IrcReaderLineRaw(reader);
         string line = read.take();
         if(len(line) == 0) {
             line.dispose();
+            Task<int64> closed = spawn IrcReaderCloseRaw(reader);
+            closed.take();
             network.linkLost(gen, "connection closed");
             return 0;
         }
@@ -2695,7 +2689,7 @@ function IrcSupervise(string slot) int64 {
             if(cmp(transport, "tls") == 0) {
                 dial = spawn IrcDialTLSRaw(address, host, trust);
             } else {
-                dial = spawn NetDialRaw(address);
+                dial = spawn IrcDialRaw(address);
             }
             string fd = dial.take();
             Task<int64> failed = spawn StringStartsWithRaw(fd, "error:");

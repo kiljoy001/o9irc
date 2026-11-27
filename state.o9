@@ -1041,7 +1041,7 @@ function IrcIntTextRaw(int64 value) string {
     return out;
 }
 
-// Monotonic milliseconds and a blocking sleep for the outbound pacer.
+// Monotonic milliseconds and a cooperative sleep for the outbound pacer.
 function IrcNowMsRaw() int64 {
     int64 out;
     c {
@@ -1050,12 +1050,52 @@ function IrcNowMsRaw() int64 {
     return out;
 }
 
+// A cooperative sleep: iosleep keeps the other service tasks running because
+// every actor shares one proc since o9c 0.3.1.
 function IrcSleepRaw(int64 ms) int64 {
     int64 out;
     c {
-        if(ms > 0)
-            sleep((int)ms);
+        struct IrcSleepSlot {
+            Ioproc *io;
+            int busy;
+        };
+        static struct IrcSleepSlot slots[16];
+        static Lock lk;
+        struct IrcSleepSlot *slot;
+        Ioproc *temp;
+        int i;
+
         out = ms;
+        if(ms > 0){
+            slot = nil;
+            lock(&lk);
+            for(i = 0; i < nelem(slots); i++){
+                if(!slots[i].busy){
+                    slots[i].busy = 1;
+                    slot = &slots[i];
+                    break;
+                }
+            }
+            unlock(&lk);
+            if(slot != nil){
+                if(slot->io == nil)
+                    slot->io = ioproc();
+                if(slot->io != nil)
+                    iosleep(slot->io, (long)ms);
+                else
+                    sleep((int)ms);
+                lock(&lk);
+                slot->busy = 0;
+                unlock(&lk);
+            } else {
+                temp = ioproc();
+                if(temp != nil){
+                    iosleep(temp, (long)ms);
+                    closeioproc(temp);
+                } else
+                    sleep((int)ms);
+            }
+        }
     }
     return out;
 }
