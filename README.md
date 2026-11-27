@@ -262,6 +262,19 @@ helpers, the zlib history roundtrip, and transcript wrapping and hit testing.
 It also runs `test/check_task_lifetime.py`, which rejects a `Task.await()` left
 without a matching close in long-running code.
 
+The formal specs under `spec/` are checked by a small runner:
+
+```sh
+python3 test/check_specs.py
+```
+
+It needs z3, Java, and tla2tools.jar. z3 comes from `$Z3`, `PATH`, or
+`~/.local/bin/z3`; the jar comes from `$TLA2TOOLS` or
+`~/.cache/z3-tla-mcp/tla2tools.jar`. The runner checks `spec/*.smt2` with z3
+and `spec/*.cfg` with SANY and TLC (deadlock checking on), using the expect
+lines in each file. See [spec/README.md](spec/README.md) for the models,
+properties, assumptions, and findings.
+
 The IRC tests boot a temporary copy of the image, build the client inside
 9front, and talk to a small IRC server on the host. They leave the source
 image alone.
