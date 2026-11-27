@@ -51,7 +51,8 @@ reloaded on the next start. Choose **Connection setup** from the toolbar menu
 or the button 3 menu to edit it later. Select **Use TLS** for an encrypted
 connection, then enter an absolute path to a 9front trusted-keys file. TLS
 requires a matching server certificate and TLS 1.2 or newer; an absent or
-mismatched file closes the connection. The file contains a verified certificate
+mismatched file closes the connection. The service then stays disconnected
+until the next connect. The file contains a verified certificate
 thumbprint:
 
 ```text

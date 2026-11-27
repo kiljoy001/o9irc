@@ -1374,6 +1374,15 @@ class IrcNetwork {
         }
     }
 
+    // A trust-policy failure is permanent: stay disconnected until the next
+    // explicit connect request instead of retrying the same bad settings.
+    internal method void connectionRejected(string message) {
+        wantConnected = false;
+        attempt = 0;
+        backoffSec = 1;
+        connectionFailed(message);
+    }
+
     internal method bool wantsConnection() { return wantConnected && !shuttingDown; }
     internal method bool retryDue() {
         if(!wantConnected || shuttingDown || linkUp) { return false; }
@@ -1519,7 +1528,6 @@ class IrcNetwork {
     internal method string connectionTransport() { return cat(transport, ""); }
     internal method string connectionTrustPath() { return cat(trustPath, ""); }
     internal method string connectionHost() { return cat(serverHost, ""); }
-    internal method void connectionError(string message) { connectionFailed(message); }
 
     internal method bool configure(string value, bool connectNow) {
         Task<bool> valid = spawn IrcProfileValidRaw(value);
@@ -2706,7 +2714,17 @@ function IrcSupervise(string slot) int64 {
             if(failed.take() != 0) {
                 Task<string> detail = spawn StringSliceRaw(fd, 6, len(fd) - 6);
                 string message = detail.take();
-                network.connectionFailed(message);
+                Task<int64> trustKeys = spawn StringStartsWithRaw(message, "TLS trusted-keys");
+                Task<int64> trustCert = spawn StringStartsWithRaw(message, "TLS certificate");
+                Task<int64> trustVersion = spawn StringStartsWithRaw(message, "TLS version");
+                int64 badKeys = trustKeys.take();
+                int64 badCert = trustCert.take();
+                int64 oldVersion = trustVersion.take();
+                if(badKeys != 0 || badCert != 0 || oldVersion != 0) {
+                    network.connectionRejected(message);
+                } else {
+                    network.connectionFailed(message);
+                }
                 message.dispose();
                 fd.dispose();
             } else if(len(fd) == 0) {
