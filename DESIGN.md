@@ -114,3 +114,25 @@ must not attempt to create a new file on the live 9P tree.
 The toolbar and mouse button 3 open a native libdraw menu. Menu choices either
 change the GUI's local view selection or write a command to the 9P `input` file.
 The mouse wheel, PgUp/PgDn, and Home/End scroll the selected view.
+
+## Blocking I/O
+
+Since o9c 0.3.1 every actor and spawned function runs as a libthread thread of
+one proc, so a blocking system call stops the whole service. Reads
+(`IrcReader*` in `protocol.o9`, one reader with its own I/O proc per connection,
+owned by the pump, plus the terminal reader in `irc.o9`), plain dials (`iodial`
+in `IrcDialRaw` and the TCP part of `IrcDialTLSRaw`), and sleeps (`IrcSleepRaw`,
+a small pool of I/O procs) go through libthread I/O procs (`ioproc(2)`), so the
+calling task waits on a channel while the others run.
+
+The TLS handshake (`tlsClient`) and certificate check still run in the service
+proc, because o9c 0.4.0 cannot run arbitrary C in another proc: raw C is
+confined to function bodies, so there is no function to hand to `iocall` or
+`proccreate`, and `o9build` does not compile project C sources. A TLS server
+that accepts the TCP connection but never answers the handshake stalls the
+service until the connection drops.
+
+Two ownership rules for contributors: `spawn` borrows its string arguments, so
+keep them alive until `take()`; a `Dict` owns its string values, so `D[k] = v`
+retains `v` and releases the old value, and reading `D[k]` yields a borrowed
+pointer.
