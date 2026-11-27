@@ -842,8 +842,8 @@ class IrcNetwork {
         if(len(key) > 0 && members.Has(key)) {
             Task<string> updated = spawn IrcMemberUpsertRaw(members[key], nick, prefixes);
             string next = updated.take();
-            members[key].dispose();
             members[key] = next;
+            next.dispose();
             refreshMembers(key);
         }
     }
@@ -852,8 +852,8 @@ class IrcNetwork {
         if(len(key) > 0 && members.Has(key)) {
             Task<string> updated = spawn IrcMemberRemoveRaw(members[key], nick);
             string next = updated.take();
-            members[key].dispose();
             members[key] = next;
+            next.dispose();
             refreshMembers(key);
         }
     }
@@ -884,8 +884,8 @@ class IrcNetwork {
                 if(present.take()) {
                     Task<string> updated = spawn IrcMemberRenameRaw(members[key], oldNick, newNick);
                     string next = updated.take();
-                    members[key].dispose();
                     members[key] = next;
+                    next.dispose();
                     refreshMembers(key);
                     string text = cat(cat(cat(oldNick, " is now "), newNick), "");
                     recordSystem(key, text);
@@ -1086,16 +1086,18 @@ class IrcNetwork {
 
     internal method void setTopic(string key, string text, string setter) {
         if(len(key) > 0 && topics.Has(key)) {
-            topics[key].dispose();
-            topics[key] = cat(text, "");
+            string nextTopic = cat(text, "");
+            string topicLine = cat(nextTopic, "\n");
+            string setterLine = cat(setter, "\n");
+            topics[key] = nextTopic;
+            nextTopic.dispose();
             if(len(setter) > 0) {
-                topicSetters[key].dispose();
-                topicSetters[key] = cat(setter, "");
+                string nextSetter = cat(setter, "");
+                topicSetters[key] = nextSetter;
+                nextSetter.dispose();
             }
-            string topicLine = cat(text, "\n");
             string topicPath = cat(key, "/topic");
             files.text(topicPath, topicLine, false);
-            string setterLine = cat(setter, "\n");
             string setterPath = cat(key, "/topicsetter");
             files.text(setterPath, setterLine, false);
             if(cmp(key, activeKey) == 0) {
@@ -1114,7 +1116,6 @@ class IrcNetwork {
             string line = cat("+", value);
             string shown = cat(line, "\n");
             line.dispose();
-            modes[key].dispose();
             modes[key] = shown;
             string path = cat(key, "/modes");
             files.text(path, shown, false);
@@ -1971,7 +1972,6 @@ class IrcNetwork {
             room.dispose();
             if(len(key) > 0) {
                 if(cmp(namesReceiving[key], "yes") != 0) {
-                    members[key].dispose();
                     members[key] = "";
                     namesReceiving[key] = "yes";
                 }
@@ -1986,8 +1986,8 @@ class IrcNetwork {
                     if(len(name) > 0) {
                         Task<string> updated = spawn IrcNamesAddRaw(members[key], name);
                         string next = updated.take();
-                        members[key].dispose();
                         members[key] = next;
+                        next.dispose();
                     }
                     name.dispose();
                     i = i + 1;
