@@ -392,6 +392,7 @@ class IrcNetwork {
     private string profilePath;
     private string historyDirectory;
     private string historyIndexPath;
+    private string autoConnectPath;
     private int64 historyLimit;
     private int64 conversationCount;
     private int64 conversationLimit;
@@ -405,6 +406,7 @@ class IrcNetwork {
     private int64 rateTokens;
     private int64 rateLast;
     private bool restoring;
+    private bool retired;
     private Dict<string,string> labels;
     private Dict<string,string> transcripts;
     private Dict<string,string> topics;
@@ -418,8 +420,9 @@ class IrcNetwork {
     private Dict<string,string> historyWritable;
     private Dict<string,string> namesReceiving;
 
-    method IrcNetwork(string id, string firstChannel, string initialNick,
-                      string server, string directory, int64 maximum) {
+    method IrcNetwork(string sourceSlot, string id, string firstChannel,
+                      string initialNick, string server, string directory,
+                      int64 maximum) {
         files = new FileTree();
         identifier = cat(id, "");
         displayName = cat(id, "");
@@ -442,17 +445,25 @@ class IrcNetwork {
         files.text("modes", "", false);
         files.text("historypath", "", false);
         files.text("historystatus", "disabled\n", false);
-        profilePath = cat(directory, "/connection");
-        Task<string> savedProfile = spawn IrcProfileLoadRaw(profilePath);
-        string profile = savedProfile.take();
-        Task<bool> validProfile = spawn IrcProfileValidRaw(profile);
-        if(!validProfile.take()) {
+        autoConnectPath = "";
+        if(len(directory) > 0) {
+            profilePath = cat(directory, "/connection");
+            Task<string> savedProfile = spawn IrcProfileLoadRaw(profilePath);
+            string profile = savedProfile.take();
+            Task<bool> validProfile = spawn IrcProfileValidRaw(profile);
+            if(!validProfile.take()) {
+                profile.dispose();
+                profile = "\t6667\t\t\t";
+            }
+            files.text("profile", profile, false);
             profile.dispose();
-            profile = "\t6667\t\t\t";
+        } else {
+            // Added networks stay blank until IrcViews attaches storage.
+            profilePath = "";
+            files.text("profile", "", false);
         }
-        files.text("profile", profile, false);
         files.text("name", cat(identifier, "\n"), false);
-        files.register(cat("o9irc.network.", identifier));
+        files.register(cat("o9irc.network.", sourceSlot));
         fd = "";
         channel = "";
         activeKey = "";
@@ -481,7 +492,7 @@ class IrcNetwork {
         transport = "tcp";
         trustPath = "";
         serverHost = "";
-        historyDirectory = directory;
+        historyDirectory = cat(directory, "");
         historyIndexPath = "";
         historyLimit = maximum;
         conversationCount = 0;
@@ -496,6 +507,7 @@ class IrcNetwork {
         rateTokens = 5000;
         rateLast = 0;
         restoring = false;
+        retired = false;
         Task<int64> configuredLimit = spawn IrcConversationLimitRaw(
             getenv("o9ircmaxconversations"));
         Task<int64> configuredRate = spawn IrcRateValueRaw(
@@ -508,7 +520,7 @@ class IrcNetwork {
         rateLines = configuredRate.take();
         rateBurst = configuredBurst.take();
         maxAttempts = configuredAttempts.take();
-        if(historyLimit > 0) {
+        if(historyLimit > 0 && len(historyDirectory) > 0) {
             Task<int64> directoryReady = spawn FileMkdirAllRaw(historyDirectory);
             if(directoryReady.take() != 0) {
                 Task<string> indexPath = spawn IrcHistoryIndexPathRaw(historyDirectory, address);
@@ -1408,6 +1420,7 @@ class IrcNetwork {
                 backoffSec = 1;
             }
             wantConnected = true;
+            writeAutoConnect("yes");
             if(!linkUp) { writeStatus("connecting"); }
         }
     }
@@ -1422,6 +1435,7 @@ class IrcNetwork {
         generation = generation + 1;
         closeSocket();
         writeStatus("disconnected");
+        writeAutoConnect("no");
     }
 
     internal method void requestReconnect() {
@@ -1439,6 +1453,7 @@ class IrcNetwork {
             generation = generation + 1;
             closeSocket();
             writeStatus("reconnecting");
+            writeAutoConnect("yes");
         }
     }
 
@@ -1505,9 +1520,51 @@ class IrcNetwork {
         value.dispose();
     }
 
+    // Bind a blank slot to an id and its per-network storage, then apply the
+    // stored profile. A slot is attached at most once per service run.
+    internal method void attachSlot(string id, string display, string directory) {
+        identifier.dispose();
+        identifier = cat(id, "");
+        displayName.dispose();
+        displayName = cat(display, "");
+        profilePath.dispose();
+        profilePath = cat(directory, "/connection");
+        historyDirectory.dispose();
+        historyDirectory = cat(directory, "");
+        autoConnectPath.dispose();
+        autoConnectPath = cat(directory, "/autoconnect");
+        files.text("name", cat(display, "\n"), false);
+        loadStoredProfile();
+    }
+
+    // Remember whether this network should reconnect after a service restart.
+    // The primary network has no autoconnect path and keeps its old behaviour.
+    internal method void writeAutoConnect(string value) {
+        if(len(autoConnectPath) > 0) {
+            string text = cat(value, "\n");
+            writefile(autoConnectPath, text);
+            text.dispose();
+        }
+    }
+
+    internal method string readAutoConnect() {
+        string out = "";
+        if(len(autoConnectPath) > 0) {
+            Task<int64> present = spawn FileExistsRaw(autoConnectPath);
+            if(present.take() != 0) {
+                string text = readfile(autoConnectPath);
+                Task<string> trimmed = spawn StringTrimRaw(text);
+                out = trimmed.take();
+                text.dispose();
+            }
+        }
+        return out;
+    }
+
     internal method string networkId() { return cat(identifier, ""); }
     internal method string networkStatus() { return cat(statusText, ""); }
     internal method void markRemoved() {
+        retired = true;
         shuttingDown = true;
         wantConnected = false;
         generation = generation + 1;
@@ -1515,6 +1572,7 @@ class IrcNetwork {
         writeStatus("removed");
         publishNextAttempt(0);
     }
+    internal method bool isRetired() { return retired; }
     internal method string networkName() { return cat(displayName, ""); }
     internal method void setNetworkName(string value) {
         displayName.dispose();
@@ -1600,6 +1658,7 @@ class IrcNetwork {
             nextAttemptSec = 0;
             publishNextAttempt(0);
             writeStatus("connecting");
+            writeAutoConnect("yes");
         }
         if(len(nextChannel) > 0) {
             Task<bool> validChannel = spawn IrcValidTargetRaw(nextChannel);
@@ -2689,6 +2748,7 @@ function IrcPump(string slot, string fd, int64 gen) int64 {
 function IrcSupervise(string slot) int64 {
     IrcNetwork network = lookup(slot);
     while(true) {
+        if(network.isRetired()) { return 0; }
         if(!network.wantsConnection()) {
             Task<int64> idle = spawn IrcSleepRaw(500);
             idle.take();
@@ -2763,10 +2823,12 @@ function IrcSupervise(string slot) int64 {
 
 class IrcViews {
     ViewController;
+    private FileTree tree;
     private Dict<string,IrcNetwork> pool;
     private Dict<string,IrcNetwork> networks;
     private Dict<string,string> names;
-    private Dict<string,string> used;
+    private Dict<string,string> slots;
+    private Dict<string,string> usedSlots;
     private Dict<string,string> removed;
     private Dict<string,string> supervised;
     private string slotTable;
@@ -2792,70 +2854,31 @@ class IrcViews {
         historyRoot = cat(root, "");
         indexPath = cat(historyRoot, "/networks.index");
         historyLimit = limit;
-        slotTable = "network0\tdefault\nnetwork1\tslot1\nnetwork2\tslot2\nnetwork3\tslot3\nnetwork4\tslot4\nnetwork5\tslot5\nnetwork6\tslot6\nnetwork7\tslot7\n";
+        slotTable = "network0\nnetwork1\nnetwork2\nnetwork3\nnetwork4\nnetwork5\nnetwork6\nnetwork7\n";
         order = "";
         selected = "default";
+        tree = new FileTree();
+        tree.dir("networks");
+        tree.live("network", true);
+        tree.live("networks.list", false);
+        tree.live("selected", true);
         loadIndex();
-        Task<int64> slotsTask = spawn StringCountRaw(slotTable, "\n");
-        int64 slots = slotsTask.take();
-        int64 i = 0;
-        while(i < slots) {
-            Task<string> rowTask = spawn StringFieldRaw(slotTable, "\n", i);
-            string row = rowTask.take();
-            Task<string> idTask = spawn StringFieldRaw(row, "\t", 1);
-            string id = idTask.take();
-            if(len(id) > 0 && hasId(id)) {
-                activateExisting(id, firstChannel, initialNick, server, transport,
-                                 host, trust);
-            }
-            id.dispose();
-            row.dispose();
-            i = i + 1;
-        }
-        if(!networks.Has("default")) {
-            activateExisting("default", firstChannel, initialNick, server,
-                             transport, host, trust);
-        }
+        activateDefault(server, transport, host, trust);
+        activateIndexed();
         saveIndex();
     }
 
-    internal method string slotForId(string id) {
+    internal method string nextFreeSlot() {
         string out = "";
         Task<int64> rowsTask = spawn StringCountRaw(slotTable, "\n");
         int64 rows = rowsTask.take();
         int64 i = 0;
         while(i < rows && len(out) == 0) {
             Task<string> rowTask = spawn StringFieldRaw(slotTable, "\n", i);
-            string row = rowTask.take();
-            Task<string> slotTask = spawn StringFieldRaw(row, "\t", 0);
-            Task<string> idTask = spawn StringFieldRaw(row, "\t", 1);
-            string slot = slotTask.take();
-            string candidate = idTask.take();
-            if(cmp(candidate, id) == 0) { out = cat(slot, ""); }
+            string slot = rowTask.take();
+            bool taken = usedSlots.Has(slot) && cmp(usedSlots[slot], "yes") == 0;
+            if(len(slot) > 0 && !taken) { out = cat(slot, ""); }
             slot.dispose();
-            candidate.dispose();
-            row.dispose();
-            i = i + 1;
-        }
-        return out;
-    }
-
-    internal method string idForSlot(string slot) {
-        string out = "";
-        Task<int64> rowsTask = spawn StringCountRaw(slotTable, "\n");
-        int64 rows = rowsTask.take();
-        int64 i = 0;
-        while(i < rows && len(out) == 0) {
-            Task<string> rowTask = spawn StringFieldRaw(slotTable, "\n", i);
-            string row = rowTask.take();
-            Task<string> slotTask = spawn StringFieldRaw(row, "\t", 0);
-            Task<string> idTask = spawn StringFieldRaw(row, "\t", 1);
-            string candidate = slotTask.take();
-            string id = idTask.take();
-            if(cmp(candidate, slot) == 0) { out = cat(id, ""); }
-            candidate.dispose();
-            id.dispose();
-            row.dispose();
             i = i + 1;
         }
         return out;
@@ -2900,9 +2923,11 @@ class IrcViews {
                 string name = nameTask.take();
                 if(len(id) > 0) {
                     appendId(id);
-                    if(len(name) == 0) { name = id; }
+                    if(len(name) == 0) {
+                        name.dispose();
+                        name = cat(id, "");
+                    }
                     names[id] = name;
-                    used[id] = "yes";
                 }
                 id.dispose();
                 name.dispose();
@@ -2914,27 +2939,34 @@ class IrcViews {
         if(!hasId("default")) {
             appendId("default");
             names["default"] = "default";
-            used["default"] = "yes";
         }
+    }
+
+    internal method string appendIndexRow(string text, string id) {
+        string name = id;
+        if(names.Has(id)) { name = names[id]; }
+        string line = cat(cat(id, "\t"), cat(name, "\n"));
+        string next = cat(text, line);
+        line.dispose();
+        return next;
     }
 
     internal method void saveIndex() {
         string text = "";
+        string next = appendIndexRow(text, "default");
+        text.dispose();
+        text = next;
         Task<int64> rowsTask = spawn StringCountRaw(order, "\n");
         int64 rows = rowsTask.take();
         int64 i = 0;
         while(i < rows) {
             Task<string> field = spawn StringFieldRaw(order, "\n", i);
             string id = field.take();
-            if(len(id) > 0 && used.Has(id) && cmp(used[id], "yes") == 0 &&
+            if(len(id) > 0 && cmp(id, "default") != 0 &&
                !(removed.Has(id) && cmp(removed[id], "yes") == 0)) {
-                string name = id;
-                if(names.Has(id)) { name = names[id]; }
-                string line = cat(cat(id, "\t"), cat(name, "\n"));
-                string next = cat(text, line);
+                next = appendIndexRow(text, id);
                 text.dispose();
                 text = next;
-                line.dispose();
             }
             id.dispose();
             i = i + 1;
@@ -2944,34 +2976,144 @@ class IrcViews {
         text.dispose();
     }
 
-    internal method void activateExisting(string id, string firstChannel,
-                                          string nick, string server,
-                                          string transport, string host,
-                                          string trust) {
-        string slot = slotForId(id);
-        if(len(slot) > 0 && pool.Has(slot)) {
-            IrcNetwork net = pool[slot];
-            string display = id;
-            if(names.Has(id)) { display = names[id]; }
-            net.setNetworkName(display);
-            networks[id] = net;
-            names[id] = cat(display, "");
-            used[id] = "yes";
-            appendId(id);
-            if(cmp(id, "default") == 0 && len(server) > 0) {
-                net.applyTransport(transport, host, trust);
-                net.requestConnect();
-            } else {
-                net.loadStoredProfile();
-            }
-            if(!(supervised.Has(slot) && cmp(supervised[slot], "yes") == 0)) {
-                supervised[slot] = "yes";
-                // The supervisor owns this slot string for the life of the service.
-                string supervisedSlot = cat(slot, "");
-                Task<int64> supervisor = spawn IrcSupervise(supervisedSlot);
-            }
+    internal method bool isActive(string id) {
+        bool known = networks.Has(id);
+        bool gone = removed.Has(id) && cmp(removed[id], "yes") == 0;
+        return known && !gone;
+    }
+
+    internal method void startSupervisor(string slot) {
+        if(!(supervised.Has(slot) && cmp(supervised[slot], "yes") == 0)) {
+            supervised[slot] = "yes";
+            // The supervisor owns this slot string for the life of the service.
+            string supervisedSlot = cat(slot, "");
+            Task<int64> supervisor = spawn IrcSupervise(supervisedSlot);
         }
-        slot.dispose();
+    }
+
+    internal method bool mountNetwork(string id, string slot) {
+        string prefix = cat("networks/", id);
+        tree.dir(prefix);
+        tree.live(cat(prefix, "/input"), true);
+        tree.live(cat(prefix, "/connect"), true);
+        tree.live(cat(prefix, "/disconnect"), true);
+        MountTable mounts = new MountTable();
+        mounts.view(prefix, cat("o9irc.network.", slot), 1);
+        int64 applied = tree.apply(mounts);
+        mounts.close();
+        prefix.dispose();
+        return applied == 0;
+    }
+
+    internal method void unmountNetwork(string id) {
+        string prefix = cat("networks/", id);
+        string path = cat(prefix, "/input");
+        tree.remove(path);
+        path.dispose();
+        path = cat(prefix, "/connect");
+        tree.remove(path);
+        path.dispose();
+        path = cat(prefix, "/disconnect");
+        tree.remove(path);
+        path.dispose();
+        MountTable mounts = new MountTable();
+        mounts.unmount(prefix);
+        tree.apply(mounts);
+        mounts.close();
+        tree.remove(prefix);
+        prefix.dispose();
+    }
+
+    internal method void activateDefault(string server, string transport,
+                                        string host, string trust) {
+        IrcNetwork net = pool["network0"];
+        string display = "default";
+        if(names.Has("default")) { display = names["default"]; }
+        net.setNetworkName(display);
+        networks["default"] = net;
+        slots["default"] = "network0";
+        usedSlots["network0"] = "yes";
+        removed["default"] = "no";
+        appendId("default");
+        if(len(server) > 0) {
+            net.applyTransport(transport, host, trust);
+            net.requestConnect();
+        } else {
+            net.loadStoredProfile();
+        }
+        mountNetwork("default", "network0");
+        startSupervisor("network0");
+    }
+
+    internal method void activateIndexed() {
+        int64 skipped = 0;
+        Task<int64> rowsTask = spawn StringCountRaw(order, "\n");
+        int64 rows = rowsTask.take();
+        int64 i = 0;
+        while(i < rows) {
+            Task<string> field = spawn StringFieldRaw(order, "\n", i);
+            string id = field.take();
+            if(len(id) > 0 && cmp(id, "default") != 0 && !isActive(id)) {
+                string slot = nextFreeSlot();
+                if(len(slot) == 0) {
+                    skipped = skipped + 1;
+                } else {
+                    usedSlots[slot] = "yes";
+                    IrcNetwork net = pool[slot];
+                    string display = id;
+                    if(names.Has(id)) { display = names[id]; }
+                    string networkRoot = cat(historyRoot, "/networks/");
+                    string directory = cat(networkRoot, id);
+                    net.attachSlot(id, display, directory);
+                    networks[id] = net;
+                    slots[id] = cat(slot, "");
+                    removed[id] = "no";
+                    appendId(id);
+                    string autoConnect = net.readAutoConnect();
+                    string address = net.connectionAddress();
+                    bool wantsAuto = cmp(autoConnect, "yes") == 0 &&
+                                     len(address) > 0;
+                    autoConnect.dispose();
+                    address.dispose();
+                    if(wantsAuto) { net.requestConnect(); }
+                    mountNetwork(id, slot);
+                    startSupervisor(slot);
+                    directory.dispose();
+                    networkRoot.dispose();
+                    slot.dispose();
+                }
+            }
+            id.dispose();
+            i = i + 1;
+        }
+        if(skipped > 0) {
+            IrcNetwork primary = pool["network0"];
+            string count = intstr(skipped);
+            string note = cat("o9irc: skipped ",
+                              cat(count, " networks beyond the seven-slot limit"));
+            primary.appendStatus(note);
+            note.dispose();
+            count.dispose();
+        }
+    }
+
+    internal method string activeIds() {
+        string text = "";
+        Task<int64> rowsTask = spawn StringCountRaw(order, "\n");
+        int64 rows = rowsTask.take();
+        int64 i = 0;
+        while(i < rows) {
+            Task<string> field = spawn StringFieldRaw(order, "\n", i);
+            string id = field.take();
+            if(len(id) > 0 && isActive(id)) {
+                string next = cat(text, cat(id, "\n"));
+                text.dispose();
+                text = next;
+            }
+            id.dispose();
+            i = i + 1;
+        }
+        return text;
     }
 
     internal method bool addNetwork(string profile) {
@@ -2985,66 +3127,61 @@ class IrcViews {
             display.dispose();
             display = cat(host, "");
         }
-        string chosenId = "";
-        string chosenSlot = "";
-        Task<int64> rowsTask = spawn StringCountRaw(slotTable, "\n");
-        int64 rows = rowsTask.take();
-        int64 i = 0;
-        while(i < rows && len(chosenId) == 0) {
-            Task<string> rowTask = spawn StringFieldRaw(slotTable, "\n", i);
-            string row = rowTask.take();
-            Task<string> slotTask = spawn StringFieldRaw(row, "\t", 0);
-            Task<string> idTask = spawn StringFieldRaw(row, "\t", 1);
-            string slot = slotTask.take();
-            string id = idTask.take();
-            bool busy = used.Has(id) && cmp(used[id], "yes") == 0;
-            bool everStarted = supervised.Has(id) && cmp(supervised[id], "yes") == 0;
-            if(!busy && !everStarted && len(id) > 0) {
-                chosenId = cat(id, "");
-                chosenSlot = cat(slot, "");
-                removed[id] = "no";
-            }
-            slot.dispose();
-            id.dispose();
-            row.dispose();
-            i = i + 1;
-        }
+        Task<string> slugTask = spawn IrcSlugRaw(host);
+        string base = slugTask.take();
+        string usedIds = activeIds();
+        Task<string> idTask = spawn IrcUniqueIdRaw(base, usedIds);
+        string id = idTask.take();
+        string slot = nextFreeSlot();
         bool ok = false;
-        if(len(chosenId) > 0 && pool.Has(chosenSlot)) {
-            IrcNetwork net = pool[chosenSlot];
-            ok = net.configure(profile, true);
-            if(ok) {
-                net.setNetworkName(display);
-                networks[chosenId] = net;
-                names[chosenId] = cat(display, "");
-                used[chosenId] = "yes";
-                appendId(chosenId);
-                selected.dispose();
-                selected = cat(chosenId, "");
-                if(!(supervised.Has(chosenSlot) && cmp(supervised[chosenSlot], "yes") == 0)) {
-                    supervised[chosenSlot] = "yes";
-                    // The supervisor owns this slot string for the life of the service.
-                    string supervisedSlot = cat(chosenSlot, "");
-                    Task<int64> supervisor = spawn IrcSupervise(supervisedSlot);
-                }
-                saveIndex();
-            }
+        if(len(slot) == 0) {
+            IrcNetwork primary = pool["network0"];
+            string note = cat("o9irc: no free network slot; restart the service to add ",
+                              id);
+            primary.appendStatus(note);
+            note.dispose();
         } else {
-            ok = false;
+            usedSlots[slot] = "yes";
+            string networkRoot = cat(historyRoot, "/networks/");
+            string directory = cat(networkRoot, id);
+            IrcNetwork net = pool[slot];
+            net.attachSlot(id, display, directory);
+            if(net.configure(profile, true)) {
+                net.setNetworkName(display);
+                networks[id] = net;
+                slots[id] = cat(slot, "");
+                removed[id] = "no";
+                appendId(id);
+                names[id] = cat(display, "");
+                if(mountNetwork(id, slot)) {
+                    selected.dispose();
+                    selected = cat(id, "");
+                    startSupervisor(slot);
+                    saveIndex();
+                    ok = true;
+                } else {
+                    unmountNetwork(id);
+                    removed[id] = "yes";
+                }
+            }
+            directory.dispose();
+            networkRoot.dispose();
         }
+        slot.dispose();
         host.dispose();
         display.dispose();
-        chosenId.dispose();
-        chosenSlot.dispose();
+        base.dispose();
+        usedIds.dispose();
+        id.dispose();
         return ok;
     }
 
     internal method bool removeNetwork(string id) {
         bool ok = false;
-        if(cmp(id, "default") != 0 && networks.Has(id)) {
+        if(cmp(id, "default") != 0 && isActive(id)) {
             IrcNetwork net = networks[id];
             net.markRemoved();
-            used[id] = "no";
+            unmountNetwork(id);
             removed[id] = "yes";
             if(cmp(selected, id) == 0) {
                 selected.dispose();
@@ -3058,7 +3195,7 @@ class IrcViews {
 
     internal method bool renameNetwork(string id, string display) {
         bool ok = false;
-        if(networks.Has(id) && len(display) > 0) {
+        if(isActive(id) && len(display) > 0) {
             IrcNetwork net = networks[id];
             net.setNetworkName(display);
             names[id] = cat(display, "");
@@ -3070,7 +3207,7 @@ class IrcViews {
 
     internal method bool selectNetwork(string id) {
         bool ok = false;
-        if(networks.Has(id)) {
+        if(isActive(id)) {
             selected.dispose();
             selected = cat(id, "");
             ok = true;
@@ -3120,67 +3257,46 @@ class IrcViews {
     }
 
     internal method FileTree display(string id, string caller) {
-        FileTree root = new FileTree();
-        root.dir("networks");
-        root.live("network", true);
-        root.live("networks.list", false);
-        root.live("selected", true);
-        MountTable mounts = new MountTable();
-        Task<int64> rowsTask = spawn StringCountRaw(slotTable, "\n");
-        int64 rows = rowsTask.take();
-        int64 i = 0;
-        while(i < rows) {
-            Task<string> rowTask = spawn StringFieldRaw(slotTable, "\n", i);
-            string row = rowTask.take();
-            Task<string> idTask = spawn StringFieldRaw(row, "\t", 1);
-            string networkId = idTask.take();
-            if(len(networkId) > 0) {
-                string prefix = cat("networks/", networkId);
-                root.dir(prefix);
-                root.live(cat(prefix, "/input"), true);
-                root.live(cat(prefix, "/connect"), true);
-                root.live(cat(prefix, "/disconnect"), true);
-                mounts.view(prefix, cat("o9irc.network.", networkId), 1);
-                prefix.dispose();
-            }
-            networkId.dispose();
-            row.dispose();
-            i = i + 1;
-        }
-        root.apply(mounts);
-        mounts.close();
-        return root;
+        return tree;
+    }
+
+    internal method string networkRow(string id) {
+        if(!isActive(id)) { return ""; }
+        IrcNetwork net = networks[id];
+        string name = net.networkName();
+        string address = net.connectionAddress();
+        string status = net.networkStatus();
+        string line = cat(cat(cat(id, "\t"), cat(name, "\t")),
+                          cat(cat(address, "\t"), cat(status, "\n")));
+        name.dispose();
+        address.dispose();
+        status.dispose();
+        return line;
     }
 
     internal method string networkListText() {
         string text = "";
-        Task<int64> rowsTask = spawn StringCountRaw(slotTable, "\n");
+        string row = networkRow("default");
+        string next = cat(text, row);
+        text.dispose();
+        text = next;
+        row.dispose();
+        Task<int64> rowsTask = spawn StringCountRaw(order, "\n");
         int64 rows = rowsTask.take();
         int64 i = 0;
         while(i < rows) {
-            Task<string> rowTask = spawn StringFieldRaw(slotTable, "\n", i);
-            string row = rowTask.take();
-            Task<string> idTask = spawn StringFieldRaw(row, "\t", 1);
-            string id = idTask.take();
-            if(len(id) > 0 && networks.Has(id) && used.Has(id) &&
-               cmp(used[id], "yes") == 0 &&
-               !(removed.Has(id) && cmp(removed[id], "yes") == 0)) {
-                IrcNetwork net = networks[id];
-                string name = net.networkName();
-                string address = net.connectionAddress();
-                string status = net.networkStatus();
-                string line = cat(cat(cat(id, "\t"), cat(name, "\t")),
-                                  cat(cat(address, "\t"), cat(status, "\n")));
-                string next = cat(text, line);
-                text.dispose();
-                text = next;
-                line.dispose();
-                name.dispose();
-                address.dispose();
-                status.dispose();
+            Task<string> field = spawn StringFieldRaw(order, "\n", i);
+            string id = field.take();
+            if(len(id) > 0 && cmp(id, "default") != 0) {
+                row = networkRow(id);
+                if(len(row) > 0) {
+                    next = cat(text, row);
+                    text.dispose();
+                    text = next;
+                }
+                row.dispose();
             }
             id.dispose();
-            row.dispose();
             i = i + 1;
         }
         return text;
@@ -3199,6 +3315,8 @@ class IrcViews {
     internal method int64 writeText(string id, string path, int64 offset,
                                     string text, bool truncate) {
         if(offset != 0) { return -1; }
+        // OTRUNC arrives as an empty write at offset zero.
+        if(truncate && len(text) == 0) { return 0; }
         string input = text;
         bool ownsInput = false;
         Task<int64> endsNewline = spawn StringEndsWithRaw(input, "\n");
@@ -3226,7 +3344,7 @@ class IrcViews {
                                                                 len(rest) - pos - 1);
                     string networkId = idTask.take();
                     string leaf = leafTask.take();
-                    if(networks.Has(networkId)) {
+                    if(isActive(networkId)) {
                         IrcNetwork net = networks[networkId];
                         if(cmp(leaf, "input") == 0) {
                             accepted = net.command(input);
@@ -3309,23 +3427,34 @@ main {
         }
         Task<int64> limit = spawn IrcHistoryLimitRaw(limitArg);
         int64 historyLimit = limit.take();
-        string slotRoot = cat(historyDirectory, "/networks");
-        IrcNetwork network0 = new IrcNetwork("default", channel, nick, address,
-                                             historyDirectory, historyLimit);
-        IrcNetwork network1 = new IrcNetwork("slot1", "", "", "",
-            cat(slotRoot, "/slot1"), historyLimit);
-        IrcNetwork network2 = new IrcNetwork("slot2", "", "", "",
-            cat(slotRoot, "/slot2"), historyLimit);
-        IrcNetwork network3 = new IrcNetwork("slot3", "", "", "",
-            cat(slotRoot, "/slot3"), historyLimit);
-        IrcNetwork network4 = new IrcNetwork("slot4", "", "", "",
-            cat(slotRoot, "/slot4"), historyLimit);
-        IrcNetwork network5 = new IrcNetwork("slot5", "", "", "",
-            cat(slotRoot, "/slot5"), historyLimit);
-        IrcNetwork network6 = new IrcNetwork("slot6", "", "", "",
-            cat(slotRoot, "/slot6"), historyLimit);
-        IrcNetwork network7 = new IrcNetwork("slot7", "", "", "",
-            cat(slotRoot, "/slot7"), historyLimit);
+        Task<int64> migrated = spawn IrcMigrateLegacyRaw(historyDirectory);
+        int64 migratedFiles = migrated.take();
+        string defaultDirectory = cat(historyDirectory, "/networks/default");
+        IrcNetwork network0 = new IrcNetwork("network0", "default", channel, nick,
+                                             address, defaultDirectory, historyLimit);
+        if(migratedFiles > 0) {
+            string count = intstr(migratedFiles);
+            string note = cat("o9irc: migrated ",
+                              cat(count, " legacy files into networks/default"));
+            network0.appendStatus(note);
+            note.dispose();
+            count.dispose();
+        }
+        defaultDirectory.dispose();
+        IrcNetwork network1 = new IrcNetwork("network1", "", "", "", "", "",
+                                             historyLimit);
+        IrcNetwork network2 = new IrcNetwork("network2", "", "", "", "", "",
+                                             historyLimit);
+        IrcNetwork network3 = new IrcNetwork("network3", "", "", "", "", "",
+                                             historyLimit);
+        IrcNetwork network4 = new IrcNetwork("network4", "", "", "", "", "",
+                                             historyLimit);
+        IrcNetwork network5 = new IrcNetwork("network5", "", "", "", "", "",
+                                             historyLimit);
+        IrcNetwork network6 = new IrcNetwork("network6", "", "", "", "", "",
+                                             historyLimit);
+        IrcNetwork network7 = new IrcNetwork("network7", "", "", "", "", "",
+                                             historyLimit);
         IrcViews views = new IrcViews(network0, network1, network2, network3,
                                       network4, network5, network6, network7,
                                       historyDirectory, channel, nick, address,

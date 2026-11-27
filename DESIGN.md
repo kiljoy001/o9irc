@@ -7,10 +7,11 @@ restart without reconnecting the network actor.
 
 The current vertical slice has two actors:
 
-- `IrcNetwork` owns the IRC connection state and a `FileTree` registered as
-  `o9irc.network.default`. It handles incoming lines and command requests.
+- `IrcNetwork` owns the IRC connection state and a slot-named `FileTree`
+  (`o9irc.network.network0` through `o9irc.network.network7`). It handles
+  incoming lines and command requests.
 - `IrcSupervise` owns dial, registration, the read loop, the ping watchdog,
-  and teardown. It never exits while the service runs; `connect`,
+  and teardown. It runs until its network is removed; `connect`,
   `disconnect`, and `reconnect` are flags it observes between attempts.
 - `IrcViews` is the `ViewController`. It mounts the network tree into the
   application view and handles writes to the live input file.
@@ -31,6 +32,7 @@ supervisor owns exactly one socket at a time and closes it before a redial.
   /view/network       write: add | remove | rename | select
   /view/networks.list read: id<TAB>name<TAB>address<TAB>status
   /view/selected      read/write: selected network id
+  /view/networks/<id>/         added networks; same layout as default
   /view/networks/default/
     status    read: disconnected | connecting | connected | reconnecting | closed
     lasterror read: the most recent connection failure
@@ -54,13 +56,31 @@ supervisor owns exactly one socket at a time and closes it before a redial.
     connect, disconnect write: control this network
 ```
 
-`/view/networks/` also exposes `slot1` through `slot7` as fixed registry
-slots. Unused slots are mounted but do not appear in `networks.list`; adding a
-network configures the next free slot. This avoids changing a mounted
-FileTree's directory list at runtime. `networks.list` and `selected` are live
+The service keeps eight internal network slots (`network0` through
+`network7`). `lookup(name)` resolves an object by the name of the `main`
+variable that created it, and the supervisors look their network up with that
+literal name, so the object names stay fixed even when public ids change (see
+LANGUAGE.md's `lookup` entry and TUTORIAL.md section 7). `network0` is always
+the network with id `default`; it is permanent and never removable. The other
+slots are attached to ids on demand.
+
+Public network ids are stable host slugs (`libera`, `oftc`,
+`192-168-1-182`, `localhost`). They are what appears under
+`/view/networks/<id>/` and on disk. `networks.list` and `selected` are live
 files, so clients see adds, removes, and selection changes without remounting.
-`/view/networks/default` is a permanent alias for the legacy network and is
-never removable.
+A client that has walked into a removed `networks/<id>` gets a clean error on
+the next walk or listing; a fid it already opened on a mounted file keeps
+reading. Re-adding a removed id works and gets the next unused internal slot;
+retired slots are not reused until the service restarts.
+
+Storage lives under the history directory `R` (`$home/lib/o9irc`, or the
+command-line history directory): `R/networks.index` maps id to display name,
+`R/networks/default/` holds the primary network, and each added network gets
+`R/networks/<id>/` with its `connection` profile, `autoconnect` flag, and
+`.o9h` / `.o9i` history files. On the first start after the upgrade,
+`R/connection` and every top-level `.o9h` / `.o9i` file in `R` are copied into
+`R/networks/default/`; nothing is moved or deleted. Removing a network keeps
+its directory so the same id finds its history if it is added again.
 
 `nicks` is rendered from the live member set, with membership prefixes
 attached (`@alice`, `+bob`, `@+carol`). JOIN, PART, QUIT, KICK, NICK, and

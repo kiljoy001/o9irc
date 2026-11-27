@@ -46,8 +46,10 @@ o9irc-start
 The Connection setup window opens when the service is disconnected. Enter the
 server, port, nickname, optional channel, and optional full name, then select
 **Connect**. **Save** keeps the profile for later without connecting. The
-profile is stored as a private file under `$home/lib/o9irc/connection` and is
-reloaded on the next start. Choose **Connection setup** from the toolbar menu
+profile is stored as a private file under
+`$home/lib/o9irc/networks/default/connection` and is reloaded on the next
+start; an old `$home/lib/o9irc/connection` is copied there on first start.
+Choose **Connection setup** from the toolbar menu
 or the button 3 menu to edit it later. Select **Use TLS** for an encrypted
 connection, then enter an absolute path to a 9front trusted-keys file. TLS
 requires a matching server certificate and TLS 1.2 or newer; an absent or
@@ -64,9 +66,8 @@ on a machine where the server certificate already validates, derive its
 fingerprint with `openssl s_client -connect host:6697 -servername host` piped
 through `openssl x509 -outform DER` and `sha256sum`. A certificate pin may need
 updating when the server changes its certificate. Plain TCP remains available
-for servers without TLS; do not send secrets over it. A service handles one server's
-history at a time; restart the service before connecting to a different server
-after it has collected conversations.
+for servers without TLS; do not send secrets over it. The default network
+keeps one server's history at a time; add another network for a second server.
 
 The command line launch remains available. Start the service with a distinct
 service name and mount it in another terminal:
@@ -114,7 +115,8 @@ Drag over chat text with mouse button 1 to select it. Mouse button 2 copies the
 selection to Rio's `/dev/snarf`; the native menu also has Copy selection.
 Use the mouse wheel, PgUp/PgDn, or Home/End over the conversation to read older
 messages. Each 9P `transcript` remains plain text, while the service saves a
-compressed archive for each server and conversation under `$home/lib/o9irc`.
+compressed archive for each server and conversation under
+`$home/lib/o9irc/networks/<id>`.
 The transcript wraps at pixel measured word boundaries; selecting across a
 wrapped line still copies the original plain text. Long channel labels and
 topics scroll within their bars while the GUI is open.
@@ -136,14 +138,22 @@ o9irc-start 'tcp!irc.example.net!6667' nickname '#channel'
 These settings take effect when a new service starts; an already running
 service keeps its current settings. History files are private to the 9front
 user and the GUI never reads the compressed format directly.
-The service hosts up to eight networks in fixed slots. `/view/networks/default`
-is the legacy network and is permanent; the remaining slots appear in
-`/view/networks.list` only when configured. Write `add<TAB>host<TAB>port<TAB>nick<TAB>channel<TAB>name<TAB>transport<TAB>trust`
-to `/view/network` to configure the next slot, `remove<TAB>id` to stop and hide
-one, `rename<TAB>id<TAB>name`, or `select<TAB>id`. `/view/selected` is readable
-and writable, so a client can follow another client's selection. In the GUI,
-the native menu's **network...** entry offers next, add, remove, connect, and
-disconnect; the status line shows the active network name.
+The service hosts up to eight networks: the permanent `default` network and up
+to seven added networks. An added network gets a stable id from the server host
+(`irc.libera.chat` becomes `libera`, `irc.oftc.net` becomes `oftc`, an address
+becomes `192-168-1-182`), with `-2`, `-3`, and so on on collision. Write
+`add<TAB>host<TAB>port<TAB>nick<TAB>channel<TAB>name<TAB>transport<TAB>trust`
+to `/view/network` to add one, `remove<TAB>id` to stop and remove it,
+`rename<TAB>id<TAB>name`, or `select<TAB>id`. `/view/selected` is readable and
+writable, so a client can follow another client's selection. Removal keeps the
+network's profile and history on disk; adding the same id again reuses them.
+Each network lives in `$home/lib/o9irc/networks/<id>/`; the first start copies
+the old flat `$home/lib/o9irc/connection` and history files into
+`networks/default/` and leaves the originals alone. Added networks remember
+whether to reconnect in `autoconnect`; the default network never auto-connects
+from that file, so the idle launcher and command-line behaviour stay unchanged.
+In the GUI, the native menu's **network...** entry offers next, add, remove,
+connect, and disconnect; the status line shows the active network name.
 
 The number of channels and private
 conversations defaults to 256 and can be set with

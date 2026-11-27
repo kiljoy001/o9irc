@@ -80,6 +80,137 @@ function IrcHistoryIndexSaveRaw(string path, string content) bool {
     return out;
 }
 
+// Copy the pre-registry flat layout into networks/default without modifying the
+// originals. Only a top-level connection profile and *.o9h / *.o9i snapshots
+// are copied; subdirectories are not entered. Returns files copied or -1.
+function IrcMigrateLegacyRaw(string root) int64 {
+    int64 out;
+    c {
+        char rbuf[1024], nbuf[1100], dbuf[1200];
+        char src[1600], dst[1600];
+        char buf[8192];
+        Dir *d, *ents;
+        int fd, ofd, i, copied, wanted;
+        long n, nd;
+        char *r, *name;
+        vlong len;
+
+        out = -1;
+        ents = nil;
+        r = o9_string_cstr(root);
+        if(r == nil || r[0] == 0){
+            free(r);
+            goto migdone;
+        }
+        if(strlen(r) + 1 > sizeof rbuf){
+            free(r);
+            goto migdone;
+        }
+        if(strlen(r) + 32 >= sizeof dbuf){
+            free(r);
+            goto migdone;
+        }
+        snprint(rbuf, sizeof rbuf, "%s", r);
+        free(r);
+        snprint(nbuf, sizeof nbuf, "%s/networks", rbuf);
+        snprint(dbuf, sizeof dbuf, "%s/networks/default", rbuf);
+        d = dirstat(dbuf);
+        if(d != nil){
+            if((d->mode & DMDIR) == 0){
+                free(d);
+                goto migdone;
+            }
+            free(d);
+            out = 0;
+            goto migdone;
+        }
+        d = dirstat(rbuf);
+        if(d == nil){
+            fd = create(rbuf, OREAD, DMDIR|0755);
+            if(fd < 0)
+                goto migdone;
+            close(fd);
+        } else {
+            if((d->mode & DMDIR) == 0){
+                free(d);
+                goto migdone;
+            }
+            free(d);
+        }
+        d = dirstat(nbuf);
+        if(d == nil){
+            fd = create(nbuf, OREAD, DMDIR|0755);
+            if(fd < 0)
+                goto migdone;
+            close(fd);
+        } else {
+            if((d->mode & DMDIR) == 0){
+                free(d);
+                goto migdone;
+            }
+            free(d);
+        }
+        fd = create(dbuf, OREAD, DMDIR|0700);
+        if(fd < 0)
+            goto migdone;
+        close(fd);
+        fd = open(rbuf, OREAD);
+        if(fd < 0)
+            goto migdone;
+        nd = dirreadall(fd, &ents);
+        close(fd);
+        if(nd < 0)
+            goto migdone;
+        copied = 0;
+        for(i = 0; i < nd; i++){
+            if((ents[i].mode & DMDIR) != 0)
+                continue;
+            name = ents[i].name;
+            if(name == nil)
+                continue;
+            len = strlen(name);
+            wanted = strcmp(name, "connection") == 0 ||
+                (len > 4 && (strcmp(name + len - 4, ".o9h") == 0 ||
+                             strcmp(name + len - 4, ".o9i") == 0));
+            if(!wanted)
+                continue;
+            snprint(src, sizeof src, "%s/%s", rbuf, name);
+            snprint(dst, sizeof dst, "%s/%s", dbuf, name);
+            d = dirstat(dst);
+            if(d != nil){
+                free(d);
+                continue;
+            }
+            ofd = open(src, OREAD);
+            if(ofd < 0)
+                goto migdone;
+            fd = create(dst, OWRITE|OEXCL, 0600);
+            if(fd < 0){
+                close(ofd);
+                goto migdone;
+            }
+            for(;;){
+                n = read(ofd, buf, sizeof buf);
+                if(n == 0)
+                    break;
+                if(n < 0 || write(fd, buf, n) != n){
+                    close(ofd);
+                    close(fd);
+                    goto migdone;
+                }
+            }
+            close(ofd);
+            close(fd);
+            copied++;
+        }
+        out = copied;
+        migdone:
+        if(ents != nil)
+            free(ents);
+    }
+    return out;
+}
+
 function IrcHistoryPathRaw(string directory, string address, string channel) string {
     string out;
     c {
