@@ -18,17 +18,43 @@ EXTENDS Naturals, FiniteSets, TLC
 \* on ServerEOF / WatchdogTimeout).
 \*
 \* Mutant selects a deliberately broken variant for non-vacuity:
-\*   "none" real code, "T2" keeps old fd on linkLost and appends on connected,
-\*   "T3" removes the 60 s backoff clamp, "T4" leaves wantConnected set on
-\*   connectionRejected, "T5" stop requests do not close the socket,
-\*   "T6" never checks the attempt cap.
+\*   "none"   fixed code: HandleDialSuccess rechecks wantConnected,
+\*            shuttingDown and retired before installing the dialed socket;
+\*   "prefix" old code before the fix: installs the dialed socket regardless
+\*            (the T5 regression record);
+\*   "T2" keeps old fd on linkLost and appends on connected, "T3" removes the
+\*   60 s backoff clamp, "T4" leaves wantConnected set on connectionRejected,
+\*   "T5" stop requests do not close the socket, "T6" never checks the cap.
 \*
-\* FINDINGS on the real code ("none"):
-\*  * T5: a disconnect/remove/close request during dialing (or after the
-\*    dial returns but before connected()) is not rechecked; IrcSupervise
-\*    still calls connected(fd) at 2800, so the stale dial installs a socket.
-\*  * T3 jitter: backoffSec caps at 60, but nextAttemptSec uses
-\*    now + delay + (now % 3), so the real maximum scheduled delay is 62.
+\* FIX for the T5 finding: IrcNetwork.dialStillWanted() = wantConnected &&
+\* !shuttingDown && !retired.  IrcSupervise now checks it after the dial
+\* returns; when false it hangs up/NetClose's the fresh fd and goes round the
+\* loop instead of calling connected().  Model "none" reflects that.
+\*
+\* FINDING (unchanged): T3 jitter.  backoffSec caps at 60, but nextAttemptSec
+\* uses now + delay + (now % 3), so the real maximum scheduled delay is 62 s;
+\* T3 itself allows 62, while T3DelayBound (<= 60) is violated.
+\*
+\* Abstractions, all chosen to keep the model finite without changing the
+\* properties checked:
+\*  * attempt is fixed at 1 when MaxAttempts = 0.  With the unlimited setting
+\*    the code never compares attempt, so its exact value is irrelevant; for
+\*    MaxAttempts = 3 attempt ranges 0..4 to expose the no-cap mutant.
+\*  * networks are configured: the empty-address branches of
+\*    requestConnect/requestReconnect are not modelled, and profile edits are
+\*    not modelled (only the connectNow effect of configure).
+\*  * the PING send in watchdogTick is not modelled; only the 120 s timeout
+\*    matters for these properties.
+\*  * time is abstracted: retryDueFlag is an environment-set timer-expiry bit
+\*    and scheduledDelay records only delay + jitter (jitter 0..2); there is no
+\*    clock.  Time may advance arbitrarily between reads/iterations.
+\*  * reader/watchdog generations are current/stale booleans; a generation bump
+\*    stales both tasks.  Sockets is a two-element model set, enough for T2.
+\*  * control requests are atomic and have no fairness; the dial return, the
+\*    supervisor's handlers and the task exits have weak fairness.  Server EOF,
+\*    watchdog timeout and timer expiry have no fairness (a server may keep a
+\*    link open forever).  Control requests cannot reach a retired network
+\*    (its ctl files are unmounted).
 
 CONSTANTS Networks, MaxAttempts, Mutant
 
@@ -122,6 +148,9 @@ T3 == \A n \in Networks:
 
 T3DelayBound == \A n \in Networks: net[n].scheduledDelay <= 60
 
+\* Reachability witness: the unlimited config must be able to reach 60.
+BackoffBelow60 == \A n \in Networks: net[n].backoffSec < 60
+
 T4 == \A n \in Networks: net[n].trustBarrier => net[n].pc # "dialing"
 
 T6 ==
@@ -134,6 +163,9 @@ T6 ==
 T5 ==
   \A n \in Networks:
     net[n].stopPending ~> (Stopped(n) \/ ~net[n].stopPending)
+
+\* All supervisors have returned: legitimate terminal state, not a deadlock.
+Terminated == \A n \in Networks: net[n].pc = "exited"
 
 \* ---------------------------------------------------------------------------
 \* State-update fragments.  Exact record updates; fields not mentioned are
@@ -232,16 +264,21 @@ ConnectionRejected(n) ==
 
 HandleDialSuccess(n) ==
   LET s == net[n]
+      wanted == Mutant = "prefix"
+                \/ (s.wantConnected /\ ~s.shuttingDown /\ ~s.retired)
       newFd == IF Mutant = "T2" THEN s.fd \cup {s.dialSock}
                ELSE {s.dialSock}
   IN
   /\ s.pc = "dialed"
   /\ s.dialSock # "none"
-  /\ net' = [net EXCEPT ![n] =
-       [s EXCEPT !.pc = "registering", !.fd = newFd, !.linkUp = TRUE,
-                 !.dialSock = "none", !.registered = FALSE,
-                 !.supCurrent = TRUE, !.reader = StaleTask(s.reader),
-                 !.watchdog = StaleTask(s.watchdog)]]
+  /\ IF wanted
+     THEN net' = [net EXCEPT ![n] =
+            [s EXCEPT !.pc = "registering", !.fd = newFd, !.linkUp = TRUE,
+                      !.dialSock = "none", !.registered = FALSE,
+                      !.supCurrent = TRUE, !.reader = StaleTask(s.reader),
+                      !.watchdog = StaleTask(s.watchdog)]]
+     ELSE net' = [net EXCEPT ![n] =
+            [s EXCEPT !.pc = "idle", !.dialSock = "none"]]
 
 HandleDialFailure(n) ==
   LET s == net[n] IN
@@ -261,7 +298,9 @@ RegSuccess(n) ==
 RegFail(n) ==
   LET s == net[n] IN
   /\ s.pc = "registering"
-  /\ LinkLostCurrent(n, "transient", "idle", "none", "none")
+  /\ IF s.supCurrent
+     THEN LinkLostCurrent(n, "transient", "idle", "none", "none")
+     ELSE net' = [net EXCEPT ![n] = [s EXCEPT !.pc = "idle"]]
 
 Receive001(n) ==
   LET s == net[n] IN
@@ -324,7 +363,8 @@ TimerFires(n) ==
 
 RequestConnect(n) ==
   LET s == net[n] IN
-  net' = [net EXCEPT ![n] =
+  /\ ~s.retired
+  /\ net' = [net EXCEPT ![n] =
     [s EXCEPT !.shuttingDown = FALSE, !.wantConnected = TRUE,
               !.attempt = IF ~s.wantConnected THEN 0 ELSE s.attempt,
               !.backoffSec = IF ~s.wantConnected THEN 1 ELSE s.backoffSec,
@@ -333,7 +373,8 @@ RequestConnect(n) ==
 
 RequestDisconnect(n) ==
   LET s == net[n] IN
-  net' = [net EXCEPT ![n] =
+  /\ ~s.retired
+  /\ net' = [net EXCEPT ![n] =
     [s EXCEPT !.wantConnected = FALSE, !.shuttingDown = FALSE,
               !.attempt = 0, !.backoffSec = 1, !.scheduledDelay = 0,
               !.retryDueFlag = FALSE, !.supCurrent = FALSE,
@@ -344,7 +385,8 @@ RequestDisconnect(n) ==
 
 RequestReconnect(n) ==
   LET s == net[n] IN
-  net' = [net EXCEPT ![n] =
+  /\ ~s.retired
+  /\ net' = [net EXCEPT ![n] =
     [s EXCEPT !.wantConnected = TRUE, !.shuttingDown = FALSE,
               !.attempt = 0, !.backoffSec = 1, !.scheduledDelay = 0,
               !.retryDueFlag = FALSE, !.supCurrent = FALSE,
@@ -355,7 +397,8 @@ RequestReconnect(n) ==
 
 ShutDownService(n) ==
   LET s == net[n] IN
-  net' = [net EXCEPT ![n] =
+  /\ ~s.retired
+  /\ net' = [net EXCEPT ![n] =
     [s EXCEPT !.shuttingDown = TRUE, !.wantConnected = FALSE,
               !.supCurrent = FALSE, !.reader = StaleTask(s.reader),
               !.watchdog = StaleTask(s.watchdog),
@@ -365,7 +408,8 @@ ShutDownService(n) ==
 
 MarkRemoved(n) ==
   LET s == net[n] IN
-  net' = [net EXCEPT ![n] =
+  /\ ~s.retired
+  /\ net' = [net EXCEPT ![n] =
     [s EXCEPT !.retired = TRUE, !.shuttingDown = TRUE,
               !.wantConnected = FALSE, !.supCurrent = FALSE,
               !.reader = StaleTask(s.reader), !.watchdog = StaleTask(s.watchdog),
@@ -375,6 +419,7 @@ MarkRemoved(n) ==
 
 ConfigureConnect(n) ==
   LET s == net[n] IN
+  /\ ~s.retired
   /\ ~s.linkUp
   /\ ~s.wantConnected
   /\ net' = [net EXCEPT ![n] =
@@ -385,14 +430,15 @@ ConfigureConnect(n) ==
                  !.exhaustedBarrier = FALSE, !.registered = FALSE]]
 
 Next ==
-  \E n \in Networks:
-    \/ LoopStep(n) \/ DialResult(n) \/ HandleDialSuccess(n)
-    \/ HandleDialFailure(n) \/ RegSuccess(n) \/ RegFail(n)
-    \/ Receive001(n) \/ ServerEOF(n) \/ ReaderExit(n)
-    \/ WatchdogTimeout(n) \/ WatchdogExit(n) \/ FinishRunning(n)
-    \/ TimerFires(n)
-    \/ RequestConnect(n) \/ RequestDisconnect(n) \/ RequestReconnect(n)
-    \/ ShutDownService(n) \/ MarkRemoved(n) \/ ConfigureConnect(n)
+  \/ ( \E n \in Networks:
+         \/ LoopStep(n) \/ DialResult(n) \/ HandleDialSuccess(n)
+         \/ HandleDialFailure(n) \/ RegSuccess(n) \/ RegFail(n)
+         \/ Receive001(n) \/ ServerEOF(n) \/ ReaderExit(n)
+         \/ WatchdogTimeout(n) \/ WatchdogExit(n) \/ FinishRunning(n)
+         \/ TimerFires(n)
+         \/ RequestConnect(n) \/ RequestDisconnect(n) \/ RequestReconnect(n)
+         \/ ShutDownService(n) \/ MarkRemoved(n) \/ ConfigureConnect(n) )
+  \/ (Terminated /\ UNCHANGED vars)
 
 Fairness ==
   \A n \in Networks:

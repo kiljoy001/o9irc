@@ -1403,6 +1403,9 @@ class IrcNetwork {
     }
 
     internal method bool wantsConnection() { return wantConnected && !shuttingDown; }
+    internal method bool dialStillWanted() {
+        return wantConnected && !shuttingDown && !retired;
+    }
     internal method bool retryDue() {
         if(!wantConnected || shuttingDown || linkUp) { return false; }
         return nowSeconds() >= nextAttemptSec;
@@ -2796,6 +2799,12 @@ function IrcSupervise(string slot) int64 {
                 fd.dispose();
             } else if(len(fd) == 0) {
                 network.connectionFailed("dial returned no descriptor");
+            } else if(!network.dialStillWanted()) {
+                Task<int64> hung = spawn IrcHangupRaw(fd);
+                hung.take();
+                Task<int64> stopped = spawn NetCloseRaw(fd);
+                stopped.take();
+                fd.dispose();
             } else {
                 int64 gen = network.connected(fd);
                 Task<bool> registrationNick = spawn IrcSend(fd, cat("NICK ", nick));
