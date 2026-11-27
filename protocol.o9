@@ -34,6 +34,32 @@ function IrcSend(string fd, string line) bool {
     return ok;
 }
 
+// Dial tokens from IrcDialRaw/NetDialRaw are "fd" or "fd\ndir". Closing only
+// the fd leaves an in-flight read holding the channel open, so the peer never
+// sees EOF. Ask the TCP conversation to hang up before the fd is closed.
+function IrcHangupRaw(string token) int64 {
+    int64 out;
+    c {
+        char *tok, *nl, path[160];
+        int fd;
+
+        out = 0;
+        tok = o9_string_data(token);
+        nl = strchr(tok, '\n');
+        if(nl != nil && nl[1] != 0){
+            snprint(path, sizeof path, "%s/ctl", nl + 1);
+            fd = open(path, OWRITE);
+            if(fd >= 0){
+                if(write(fd, "hangup", 6) != 6)
+                    out = -1;
+                close(fd);
+            } else
+                out = -1;
+        }
+    }
+    return out;
+}
+
 // Return the command and parameters after optional IRCv3 tags and prefix.
 function IrcPayload(string line) string {
     string out;

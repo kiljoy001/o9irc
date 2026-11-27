@@ -79,7 +79,8 @@ command-line history directory): `R/networks.index` maps id to display name,
 `R/networks/<id>/` with its `connection` profile, `autoconnect` flag, and
 `.o9h` / `.o9i` history files. On the first start after the upgrade,
 `R/connection` and every top-level `.o9h` / `.o9i` file in `R` are copied into
-`R/networks/default/`; nothing is moved or deleted. Removing a network keeps
+`R/networks/default/`; nothing is moved or deleted. An interrupted copy is
+retried on the next start. Removing a network keeps
 its directory so the same id finds its history if it is added again.
 
 `nicks` is rendered from the live member set, with membership prefixes

@@ -281,7 +281,7 @@ function IrcDialTLSRaw(string address, string host, string trustPath) string {
     string out;
     c {
         char *addr, *server, *file;
-        char descriptor[32];
+        char descriptor[192], tcpdir[128];
         char statusPath[64], status[512], *versionText;
         int raw, data, statusfd, n;
         long version;
@@ -312,7 +312,8 @@ function IrcDialTLSRaw(string address, string host, string trustPath) string {
         if(addr == nil || server == nil)
             goto irctlsdone;
         io = ioproc();
-        if(io == nil || (raw = iodial(io, addr, nil, nil, nil)) < 0)
+        tcpdir[0] = '\0';
+        if(io == nil || (raw = iodial(io, addr, nil, tcpdir, nil)) < 0)
             goto irctlsdone;
         conn.serverName = server;
         data = tlsClient(raw, &conn);
@@ -340,7 +341,10 @@ function IrcDialTLSRaw(string address, string host, string trustPath) string {
             goto irctlsdone;
         }
         o9_string_release(out);
-        snprint(descriptor, sizeof descriptor, "%d", data);
+        if(tcpdir[0] != '\0')
+            snprint(descriptor, sizeof descriptor, "%d\n%s", data, tcpdir);
+        else
+            snprint(descriptor, sizeof descriptor, "%d", data);
         out = o9_string_from_c(descriptor);
         data = -1;
     irctlsdone:
@@ -1296,6 +1300,8 @@ class IrcNetwork {
 
     internal method void closeSocket() {
         if(len(fd) > 0) {
+            Task<int64> hung = spawn IrcHangupRaw(fd);
+            hung.take();
             Task<int64> stopped = spawn NetCloseRaw(fd);
             stopped.take();
             fd.dispose();
@@ -3439,6 +3445,8 @@ main {
             network0.appendStatus(note);
             note.dispose();
             count.dispose();
+        } else if(migratedFiles < 0) {
+            network0.appendStatus("o9irc: legacy migration failed; will retry next start");
         }
         defaultDirectory.dispose();
         IrcNetwork network1 = new IrcNetwork("network1", "", "", "", "", "",

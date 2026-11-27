@@ -82,14 +82,18 @@ function IrcHistoryIndexSaveRaw(string path, string content) bool {
 
 // Copy the pre-registry flat layout into networks/default without modifying the
 // originals. Only a top-level connection profile and *.o9h / *.o9i snapshots
-// are copied; subdirectories are not entered. Returns files copied or -1.
+// are copied; subdirectories are not entered. A copy is written as <name>.tmp
+// and renamed into place, and the .migrated marker is written only after every
+// wanted file is handled, so an interrupted run retries on the next start.
+// Returns files copied or -1.
 function IrcMigrateLegacyRaw(string root) int64 {
     int64 out;
     c {
-        char rbuf[1024], nbuf[1100], dbuf[1200];
-        char src[1600], dst[1600];
+        char rbuf[1024], nbuf[1100], dbuf[1200], mpath[1250];
+        char src[1600], dst[1600], tmp[1700];
         char buf[8192];
         Dir *d, *ents;
+        Dir wd;
         int fd, ofd, i, copied, wanted;
         long n, nd;
         char *r, *name;
@@ -114,12 +118,9 @@ function IrcMigrateLegacyRaw(string root) int64 {
         free(r);
         snprint(nbuf, sizeof nbuf, "%s/networks", rbuf);
         snprint(dbuf, sizeof dbuf, "%s/networks/default", rbuf);
-        d = dirstat(dbuf);
+        snprint(mpath, sizeof mpath, "%s/.migrated", dbuf);
+        d = dirstat(mpath);
         if(d != nil){
-            if((d->mode & DMDIR) == 0){
-                free(d);
-                goto migdone;
-            }
             free(d);
             out = 0;
             goto migdone;
@@ -150,10 +151,19 @@ function IrcMigrateLegacyRaw(string root) int64 {
             }
             free(d);
         }
-        fd = create(dbuf, OREAD, DMDIR|0700);
-        if(fd < 0)
-            goto migdone;
-        close(fd);
+        d = dirstat(dbuf);
+        if(d == nil){
+            fd = create(dbuf, OREAD, DMDIR|0700);
+            if(fd < 0)
+                goto migdone;
+            close(fd);
+        } else {
+            if((d->mode & DMDIR) == 0){
+                free(d);
+                goto migdone;
+            }
+            free(d);
+        }
         fd = open(rbuf, OREAD);
         if(fd < 0)
             goto migdone;
@@ -181,10 +191,11 @@ function IrcMigrateLegacyRaw(string root) int64 {
                 free(d);
                 continue;
             }
+            snprint(tmp, sizeof tmp, "%s.tmp", dst);
             ofd = open(src, OREAD);
             if(ofd < 0)
                 goto migdone;
-            fd = create(dst, OWRITE|OEXCL, 0600);
+            fd = create(tmp, OWRITE|OTRUNC, 0600);
             if(fd < 0){
                 close(ofd);
                 goto migdone;
@@ -201,8 +212,16 @@ function IrcMigrateLegacyRaw(string root) int64 {
             }
             close(ofd);
             close(fd);
+            nulldir(&wd);
+            wd.name = name;
+            if(dirwstat(tmp, &wd) < 0)
+                goto migdone;
             copied++;
         }
+        fd = create(mpath, OWRITE, 0600);
+        if(fd < 0)
+            goto migdone;
+        close(fd);
         out = copied;
         migdone:
         if(ents != nil)
