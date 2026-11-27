@@ -32,14 +32,14 @@ def expect_file(path):
     return Path(path).read_text().splitlines()
 
 
-def run_probe(guest, name, expected, label, display=None):
+def run_probe(guest, name, expected, label, display=None, strict=False):
     try:
         command = "/tmp/%s" % name
         if display is not None:
             command = display.wrap(command)
         output = guest.run(command, 30)
     except Exception as exc:
-        if REMOTE:
+        if REMOTE and not strict:
             print("O9IRC UI MOCK: skipping %s on the remote VM: %s" %
                   (label, exc), flush=True)
             return
@@ -49,12 +49,34 @@ def run_probe(guest, name, expected, label, display=None):
     missing = [line for line in expected if line not in output]
     if not missing:
         return
-    if REMOTE:
+    if REMOTE and not strict:
         print("O9IRC UI MOCK: skipping %s on the remote VM (no display output): %s" %
               (label, output.strip()[:160]), flush=True)
         return
     raise RuntimeError("%s probe missing %r:\n%s" %
                        (label, missing[0], output))
+
+
+def run_show_probe(guest, display):
+    """Run the drawing probe under drawrec and take its still mid-run.
+
+    The window lives only while the probe runs, so the probe goes to the
+    background and the still is taken while it shows.  A failure here is
+    never skipped: the probe's output, stderr included, goes in the error.
+    """
+    guest.run("rm -f /tmp/draw_show.out", 30)
+    guest.run(display.wrap("/tmp/draw_show_probe") +
+              " >/tmp/draw_show.out >[2=1] &", 30)
+    time.sleep(2.0)
+    display.shot("show")
+    output = ""
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        output = guest.run("cat /tmp/draw_show.out", 30)
+        if "show " in output:
+            break
+        time.sleep(1.0)
+    require("show 1" in output, "draw show probe did not draw", output)
 
 
 def main():
@@ -76,6 +98,7 @@ def main():
             "draw_panel_probe.o9": OBJECTIVE / "stdlib/e2e_draw_panel.o9",
             "draw_frame_probe.o9": OBJECTIVE / "stdlib/e2e_draw_frame.o9",
             "draw_rtext_probe.o9": OBJECTIVE / "stdlib/e2e_draw_rtext.o9",
+            "draw_show_probe.o9": ROOT / "test/draw_show_probe.o9",
         }
         for name, source in sources.items():
             guest.stage(name, source)
@@ -93,10 +116,12 @@ def main():
         if REMOTE and drawrec_display.enabled():
             display = drawrec_display.Display(guest, drawrec_display.outdir())
             display.start()
+            display.shot("blank")
         guest.prepare(list(sources.keys()), ARCH)
         for name in ("mock_view", "gui", "ui_input_probe", "profile_probe",
                      "draw_pack_probe", "draw_panel_probe",
-                     "draw_frame_probe", "draw_rtext_probe"):
+                     "draw_frame_probe", "draw_rtext_probe",
+                     "draw_show_probe"):
             output = guest.run("o9build /tmp/%s.o9" % name, 120)
             require("built /tmp/%s" % name in output,
                     "%s build failed" % name, output)
@@ -123,6 +148,14 @@ def main():
             "reset 18 cells 1 hit draw://new",
             "styled fallback 18 cells 2",
         ), "rich text", display)
+
+        # The probes above only lay out and count commands: none opens a
+        # draw device.  This one opens /dev/draw and paints a window, so a
+        # drawrec run has something to record.
+        if display is None:
+            run_probe(guest, "draw_show_probe", ["show 1"], "show")
+        else:
+            run_show_probe(guest, display)
 
         app = guest.app("mock")
         guest.run("/tmp/mock_view %s </dev/null >/tmp/mock_view.log >[2=1] &" % app, 30)
@@ -251,6 +284,8 @@ def main():
                       (dsummary.get("shots"), dsummary.get("log"),
                        " ".join(dsummary.get("video") or ()),
                        dsummary.get("exact")), flush=True)
+                print("O9IRC UI MOCK drawrec records: %s" %
+                      dsummary.get("records"), flush=True)
         finally:
             guest.stop()
         if failure is not None and not active:

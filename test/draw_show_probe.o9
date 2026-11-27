@@ -1,0 +1,9 @@
+import "draw.o9";
+
+main {
+    DrawWindow window = new DrawWindow("o9irc drawrec", 480, 240);
+
+    window.background(0x203040);
+    window.accent(0xe0c040);
+    print("show ", window.show(6000), "\n");
+}

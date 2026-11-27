@@ -7,8 +7,12 @@ stills, replay verification, and video; every drawing and recording detail
 stays in drawrec's harness/drawrec.py.
 """
 
+import collections
+import hashlib
 import importlib.util
 import os
+import re
+import subprocess
 import time
 
 # Read once: O9IRC_DRAWREC_PORT selects the port drawsrv binds to the guest.
@@ -70,6 +74,51 @@ def _import(repo):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def count_records(repo, log):
+    """Record counts by type letter from replay/drawrecdump on LOG."""
+    dump = os.path.join(repo, "replay", "drawrecdump")
+    out = subprocess.run([dump, str(log)], check=True, capture_output=True,
+                         text=True, timeout=120).stdout
+    counts = collections.Counter()
+    for line in out.splitlines():
+        match = re.match(r"^\d+\.\d+ (\w) ", line)
+        if match:
+            counts[match.group(1)] += 1
+    return dict(counts)
+
+
+def check_drawn(counts, shots):
+    """Return the reasons a run did not really draw, empty when it did.
+
+    COUNTS is count_records' result and SHOTS the list of still paths.  A
+    run needs an N record (a client opened /dev/draw) and a D record (it
+    sent draw data), and its stills must not all be the same bytes: stills
+    that all match are drawterm's empty console.  When a still called
+    blank.ppm was taken before any probe ran, some other still must differ
+    from it.
+    """
+    problems = []
+    for kind, what in (("N", "a client opening /dev/draw"),
+                       ("D", "draw data")):
+        if not counts.get(kind):
+            problems.append("no %s record: the log has no %s (counts %r)" %
+                            (kind, what, counts))
+    digests = {}
+    for path in shots:
+        with open(path, "rb") as fh:
+            digests[path] = hashlib.md5(fh.read()).hexdigest()
+    if not digests:
+        problems.append("no stills were taken")
+    elif len(set(digests.values())) == 1:
+        problems.append("all %d stills are identical (md5 %s)" %
+                        (len(digests), next(iter(digests.values()))))
+    blank = [d for p, d in digests.items()
+             if os.path.basename(p) == "blank.ppm"]
+    if blank and all(d == blank[0] for p, d in digests.items()):
+        problems.append("no still differs from blank.ppm")
+    return problems
 
 
 class Display:
@@ -156,7 +205,8 @@ class Display:
             return self.summary
         self._stopped = True
         errors = []
-        summary = {"shots": None, "log": None, "video": None, "exact": None}
+        summary = {"shots": None, "log": None, "video": None, "exact": None,
+                   "records": None}
         try:
             if self._mounted:
                 line = self.harness.cleanup_rc(self.mnt)[-1]
@@ -174,6 +224,16 @@ class Display:
                 summary["shots"] = server.shotsdir
                 summary["log"] = server.logpath
                 if server.record:
+                    try:
+                        summary["records"] = count_records(self.repo,
+                                                           server.logpath)
+                        stills = sorted(
+                            os.path.join(server.shotsdir, name)
+                            for name in os.listdir(server.shotsdir)
+                            if name.endswith(".ppm"))
+                        errors.extend(check_drawn(summary["records"], stills))
+                    except Exception as exc:
+                        errors.append("record check: %s" % exc)
                     try:
                         summary["exact"] = self.harness.verify_exact(server)
                     except Exception as exc:
