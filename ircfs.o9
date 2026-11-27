@@ -3240,8 +3240,17 @@ main {
             channel = channelArg.take();
         }
         Task<string> currentUser = spawn ProcessUserRaw();
-        string historyDirectory = cat(cat("/usr/", currentUser.take()), "/lib/o9irc");
+        string user = currentUser.take();
+        string home = getenv("home");
+        string historyDirectory = cat(home, "/lib/o9irc");
+        if(len(home) == 0) {
+            historyDirectory.dispose();
+            historyDirectory = cat(cat("/usr/", user), "/lib/o9irc");
+        }
+        home.dispose();
+        user.dispose();
         if(argTotal > 5) {
+            historyDirectory.dispose();
             Task<string> dirArg = spawn ProcessArgRaw(5);
             historyDirectory = dirArg.take();
         }
