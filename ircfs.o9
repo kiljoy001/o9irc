@@ -1042,7 +1042,8 @@ class IrcNetwork {
             if(rateTokens > tokenCap) { rateTokens = tokenCap; }
             rateLast = now;
             if(rateTokens < 1000) {
-                int64 waitMs = (1000 - rateTokens) / rateLines;
+                // round up: the assignment below grants a whole token
+                int64 waitMs = (1000 - rateTokens + rateLines - 1) / rateLines;
                 if(waitMs < 1) { waitMs = 1; }
                 Task<int64> slept = spawn IrcSleepRaw(waitMs);
                 slept.take();

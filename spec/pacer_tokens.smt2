@@ -1,23 +1,26 @@
 ; expect: unsat unsat unsat sat sat sat
 ;
-; Q1 -- token range for IrcNetwork.pumpQueue (ircfs.o9:1033-1055).
+; Q1 -- token range for IrcNetwork.pumpQueue (ircfs.o9:1033-1056).
 ;
 ; Fields: rateTokens (tokens, 1/1000 line units), rateLast (last refill
 ; time).  Constructor ircfs.o9:509-525: rateTokens = 5000, rateLast = 0,
 ; rateLines in 1..20, rateBurst in 1..50 (the ranges are discharged in
 ; pacer_rate.smt2).  cap = rateBurst*1000.
 ;
-; One iteration (ircfs.o9:1038-1053):
+; One iteration (ircfs.o9:1038-1054):
 ;   now = IrcNowMsRaw(); if(rateLast == 0) rateLast = now;
 ;   if(rateLines < 1) rateLines = 1;
 ;   tokens += (now - rateLast)*rateLines;
 ;   if(tokens > cap) tokens = cap;
 ;   rateLast = now;
 ;   if(tokens < 1000) {
-;       wait = (1000 - tokens) / rateLines; if(wait < 1) wait = 1;
+;       wait = (1000 - tokens + rateLines - 1) / rateLines;  // round up
+;       if(wait < 1) wait = 1;
 ;       sleep(wait); tokens = 1000; rateLast = IrcNowMsRaw();
 ;   }
 ;   tokens -= 1000;               // one send
+; The wait now rounds up; Q1 only needs sent=0 on this branch, so the range
+; proof is independent of the wait.
 ; The token is consumed before takeOutbound/writeOutbound; an empty queue or
 ; failed write still consumed it, so counting one send per iteration is
 ; conservative for the rate bound.
@@ -87,8 +90,8 @@
 (assert (= tokens1 (ite (< (cap B) (+ tokens (* delta L)))
                         (cap B) (+ tokens (* delta L)))))
 (assert (< tokens1 1000))
-(assert (= wait (ite (< (div (- 1000 tokens1) L) 1)
-                     1 (div (- 1000 tokens1) L))))
+(assert (= wait (ite (< (div (+ (- 1000 tokens1) (- L 1)) L) 1)
+                     1 (div (+ (- 1000 tokens1) (- L 1)) L))))
 (assert (>= after (+ now wait)))
 (assert (= sent 0))
 (assert (not (and (q1send sent B) (q1top sent B))))
@@ -140,8 +143,8 @@
 (assert (= tokens1 (ite (< (cap B) (+ tokens (* delta L)))
                         (cap B) (+ tokens (* delta L)))))
 (assert (< tokens1 1000))
-(assert (= wait (ite (< (div (- 1000 tokens1) L) 1)
-                     1 (div (- 1000 tokens1) L))))
+(assert (= wait (ite (< (div (+ (- 1000 tokens1) (- L 1)) L) 1)
+                     1 (div (+ (- 1000 tokens1) (- L 1)) L))))
 (assert (>= after (+ now wait)))
 (assert (= sent 0))
 (assert (q1send sent B))
