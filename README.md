@@ -246,7 +246,40 @@ processes started in that namespace and their note groups, removes
 a time per VM. The toolchains are kept.
 
 Remote mode does not configure the guest network and does not support
-`O9IRCFS_EXPORT_BINARIES`. The GUI tests still need a local graphical image.
+`O9IRCFS_EXPORT_BINARIES`. The GUI tests still need a local graphical image,
+except `test_gui_mock_qemu.py`, which can draw into a drawrec display on the
+remote VM as described next.
+
+#### GUI mock test with a drawrec display
+
+On a remote VM with no graphics adapter, `test/test_gui_mock_qemu.py` can
+draw into drawrec instead of skipping its draw probes. Set `O9IRC_DRAWREC`
+to a drawrec checkout (it must contain `harness/drawrec.py` and
+`devsrv/drawsrv`), optionally `O9IRC_DRAWREC_PORT` (default `17010`), and
+`O9IRC_HOST_ADDR` to this host's address that the guest can dial, as in the
+remote commands above. The test starts `drawsrv` on that address and port,
+mounts it in the guest under the run's own `/tmp` root, and runs each probe
+with `bind -b` so the recording devices come first in `/dev` while the
+session's own `/dev` stays untouched.
+
+```sh
+O9IRC_DRAWREC=$HOME/Repo/drawrec O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_gui_mock_qemu.py
+```
+
+The run keeps stills, the recording log, a replay check that every still is
+byte-identical to its replay, and MP4/GIF videos in `O9IRC_DRAWREC_OUT` (default: a new directory under
+the drawrec checkout's `.scratch/o9irc/`), and prints their paths on the `O9IRC UI MOCK drawrec:` line.
+`drawsrv` listens only while the test runs and serves no host files: it
+carries only draw, mouse, console, cursor, snarf, and label messages over
+9P. Without `O9IRC_DRAWREC` the test behaves as before and skips its draw
+probes on the remote VM.
+
+`test/test_drawrec_display.py` checks the adapter's rc lines locally, without
+a VM or drawsrv:
+
+```sh
+python3 -I test/test_drawrec_display.py
+```
 
 Host-side logic checks run without QEMU. They need plan9port and a host build
 of objective-9c's runtime:

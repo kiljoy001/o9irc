@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import drawrec_display
 import vm_guest
 
 REMOTE = bool(os.environ.get("O9IRC_VM_VTFS"))
@@ -31,15 +32,20 @@ def expect_file(path):
     return Path(path).read_text().splitlines()
 
 
-def run_probe(guest, name, expected, label):
+def run_probe(guest, name, expected, label, display=None):
     try:
-        output = guest.run("/tmp/%s" % name, 30)
+        command = "/tmp/%s" % name
+        if display is not None:
+            command = display.wrap(command)
+        output = guest.run(command, 30)
     except Exception as exc:
         if REMOTE:
             print("O9IRC UI MOCK: skipping %s on the remote VM: %s" %
                   (label, exc), flush=True)
             return
         raise
+    if display is not None:
+        display.shot(label)
     missing = [line for line in expected if line not in output]
     if not missing:
         return
@@ -54,6 +60,7 @@ def run_probe(guest, name, expected, label):
 def main():
     complete = False
     guest = vm_guest.from_env(ARCH, NIC, "52:54:00:44:19:07", "o9irc-ui-mock-")
+    display = None
     logs = ["/tmp/mock_view.log"]
     try:
         sources = {
@@ -83,6 +90,9 @@ def main():
         guest.stage("badsel", badsel)
 
         guest.start()
+        if REMOTE and drawrec_display.enabled():
+            display = drawrec_display.Display(guest, drawrec_display.outdir())
+            display.start()
         guest.prepare(list(sources.keys()), ARCH)
         for name in ("mock_view", "gui", "ui_input_probe", "profile_probe",
                      "draw_pack_probe", "draw_panel_probe",
@@ -94,11 +104,14 @@ def main():
                 print("O9IRC UI MOCK gui.o9 compiles", flush=True)
 
         run_probe(guest, "draw_pack_probe",
-                  expect_file(OBJECTIVE / "stdlib/e2e_draw_pack.expected"), "pack")
+                  expect_file(OBJECTIVE / "stdlib/e2e_draw_pack.expected"), "pack",
+                  display)
         run_probe(guest, "draw_panel_probe",
-                  expect_file(OBJECTIVE / "stdlib/e2e_draw_panel.expected"), "panel")
+                  expect_file(OBJECTIVE / "stdlib/e2e_draw_panel.expected"), "panel",
+                  display)
         run_probe(guest, "draw_frame_probe",
-                  expect_file(OBJECTIVE / "stdlib/e2e_draw_frame.expected"), "frame")
+                  expect_file(OBJECTIVE / "stdlib/e2e_draw_frame.expected"), "frame",
+                  display)
         run_probe(guest, "draw_rtext_probe", (
             "layout 54 cells 3",
             "link https://example.com",
@@ -109,7 +122,7 @@ def main():
             "frame 1 commands 7",
             "reset 18 cells 1 hit draw://new",
             "styled fallback 18 cells 2",
-        ), "rich text")
+        ), "rich text", display)
 
         app = guest.app("mock")
         guest.run("/tmp/mock_view %s </dev/null >/tmp/mock_view.log >[2=1] &" % app, 30)
@@ -225,7 +238,23 @@ def main():
                 pass
         raise
     finally:
-        guest.stop()
+        active = sys.exc_info()[0] is not None
+        failure = None
+        try:
+            if display is not None:
+                try:
+                    dsummary = display.stop()
+                except Exception as exc:
+                    failure = exc
+                    dsummary = display.summary or {}
+                print("O9IRC UI MOCK drawrec: shots %s log %s video %s exact %s" %
+                      (dsummary.get("shots"), dsummary.get("log"),
+                       " ".join(dsummary.get("video") or ()),
+                       dsummary.get("exact")), flush=True)
+        finally:
+            guest.stop()
+        if failure is not None and not active:
+            raise failure
     if not complete:
         raise RuntimeError("mock UI test did not complete")
     print("O9IRC UI MOCK PASS: %s (%s)" % (summary, "remote" if REMOTE else "local"),
