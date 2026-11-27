@@ -184,6 +184,43 @@ O9IRC_MEMORY_ONLY=1 python3 test/test_gui_mouse_qemu.py /path/to/graphical-9fron
 O9IRC_STRESS_COUNT=200 python3 test/test_ircfs_qemu.py /path/to/9front-with-current-o9c.img
 ```
 
+### Tests on an existing VM
+
+`test/test_irc_qemu.py` and `test/test_ircfs_qemu.py` can run against an
+already-running 9front VM that serves vtfs. Set `O9IRC_VM_VTFS` to its host
+and port, and `O9IRC_HOST_ADDR` to this host's address that the guest can
+dial. The fake IRC server binds there, and the guest fetches files from a
+short-lived HTTP server on it with `hget`, so `webfs` must run in the guest.
+The attach token comes from `O9IRC_VM_VTFS_TOKEN` or
+`O9IRC_VM_VTFS_TOKEN_FILE`, else p9client's defaults. No image argument is
+needed.
+
+```sh
+O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/vm_guest.py setup
+O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_irc_qemu.py
+O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_ircfs_qemu.py
+O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/vm_guest.py cleanup
+```
+
+Setup builds a private o9c toolchain in the guest under
+`/tmp/o9irc/toolchain/<objective-9c commit>-<libtab commit>` from
+objective-9c's committed tree. `O9IRC_TOOLCHAIN_REF` selects the revision
+(default `HEAD`); `OBJECTIVE_9C_REPO` and `VTFS_REPO` locate the repositories
+(default next to this one). An installed toolchain is reused, and the tests
+run setup themselves. On a live-CD guest it is lost on reboot and rebuilt by
+the next run.
+
+Each run uses its own vtfs session with a private namespace. Files written
+under `/tmp` land in `/tmp/o9irc/run`, `$home` is `/tmp/o9irc-home`, and
+services are posted as `/srv/o9irct-<name>`. Afterwards the harness kills the
+processes started in that namespace and their note groups, removes
+`/tmp/o9irc/run` and `/srv/o9irct-*`, and frees the session.
+`vm_guest.py cleanup` does the same after an interrupted run. Only one run at
+a time per VM. The toolchains are kept.
+
+Remote mode does not configure the guest network and does not support
+`O9IRCFS_EXPORT_BINARIES`. The GUI tests still need a local graphical image.
+
 Host-side logic checks run without QEMU. They need plan9port and a host build
 of objective-9c's runtime:
 
