@@ -431,15 +431,17 @@ DCC is a separate project, not a checkbox:
 | GUI rewrite scope | Phase 6 stalls | Ship completion/history/colors before notifications |
 | 9P polling overhead with many networks | GUI latency | Per-network event cursors, avoid full transcript rereads |
 
-## Decisions needed before phase 3
+## Decisions
 
-1. Confirm one service with a registry (recommended) versus one service per
-   network.
-2. Keep `/networks/default` as a permanent alias or only during migration.
-3. Whether network removal keeps history indefinitely or moves it to a trash
-   directory.
-4. Whether SASL credentials use a private file (recommended, matches the
-   existing trust-file model) or 9front factotum.
+1. One service with a registry, not one service per network.
+2. `/networks/default` stays as a permanent alias.
+3. Removing a network keeps its history on disk.
+4. SASL credentials come from 9front factotum, not a private file.
+5. A TLS handshake still runs in the service proc on o9c 0.4.0, so a server
+   that accepts TCP but never answers the handshake stalls the service (see
+   `DESIGN.md`). The fix waits on objective-9c: a proc-backed `spawn`, or
+   `o9build` compiling `deps.tab` `source=` files. Until then
+   `O9IRC_TEST_TLS_CLI=1` fails in its replay phase.
 
 ## Immediate next step
 
