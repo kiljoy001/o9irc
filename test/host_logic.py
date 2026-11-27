@@ -9,7 +9,9 @@ The host runtime artifacts are produced by objective-9c's host_test.sh:
 
     O9_HOST_BUILD=/tmp/o9host sh ../objective-9c/tools/host_test.sh
 
-Set OBJECTIVE_9C_REPO, O9_HOST_BUILD, or O9C to override the defaults.
+Set OBJECTIVE_9C_REPO, O9_HOST_BUILD, or O9C to override the defaults.  Unless
+O9C is set, the compiler is $O9_HOST_BUILD/o9c when host_test.sh built one
+there; otherwise the checkout's o9c/o9c is used.
 """
 
 import os
@@ -22,7 +24,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OBJECTIVE = Path(os.environ.get("OBJECTIVE_9C_REPO", ROOT.parent / "objective-9c"))
 HOST_BUILD = Path(os.environ.get("O9_HOST_BUILD", "/tmp/o9host"))
-O9C = Path(os.environ.get("O9C", OBJECTIVE / "o9c/o9c"))
+if os.environ.get("O9C"):
+    O9C = Path(os.environ["O9C"])
+elif (HOST_BUILD / "o9c").exists():
+    O9C = HOST_BUILD / "o9c"
+else:
+    O9C = OBJECTIVE / "o9c/o9c"
 PLAN9 = Path(os.environ.get("PLAN9", "/usr/local/plan9"))
 
 HOST_FILES = ("libo9host.a", "host_ui_main.o", "o9_view.o")
