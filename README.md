@@ -163,7 +163,7 @@ treats 120 seconds without any server line as a dead link. Write `connect`,
 `disconnect`, or `reconnect` to `input` to control the supervisor by hand. See
 [DESIGN.md](DESIGN.md) for the view layout and next steps.
 
-Next steps: reconnect supervision, stable event cursors, and native TLS.
+Next steps: stable event cursors.
 
 To run the protocol test from Linux, use a local 9front disk image with o9c
 installed:
@@ -205,14 +205,12 @@ O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TO
 Setup builds a private o9c toolchain in the guest under
 `/tmp/o9irc/toolchain/<objective-9c commit>-<libtab commit>` from
 objective-9c's committed tree. `O9IRC_TOOLCHAIN_REF` selects the revision
-(default `HEAD`); `OBJECTIVE_9C_REPO` and `VTFS_REPO` locate the repositories
-(default next to this one). An installed toolchain is reused, and the tests
-run setup themselves. On a live-CD guest it is lost on reboot and rebuilt by
-the next run. With objective-9c 0.3.1 and later, spawned tasks share a proc,
-so the client's blocking `readline` and the service's blocking network read
-stall the other tasks and both tests fail;
-`O9IRC_TOOLCHAIN_REF=objective-9c-v0.3.0` builds the last toolchain before
-that change.
+(default `objective-9c-v0.4.0`, the released compiler the project targets);
+`OBJECTIVE_9C_REPO` and `VTFS_REPO` locate the repositories (default next to
+this one). An installed toolchain is reused, and the tests run setup
+themselves. On a live-CD guest it is lost on reboot and rebuilt by the next
+run. Since o9c 0.3.1 spawned tasks share one proc; blocking reads, dials, and
+sleeps therefore run in libthread I/O procs (`ioproc(2)`).
 
 Each run uses its own vtfs session with a private namespace. Files written
 under `/tmp` land in `/tmp/o9irc/run`, `$home` is `/tmp/o9irc-home`, and

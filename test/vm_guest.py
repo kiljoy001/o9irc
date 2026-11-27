@@ -212,7 +212,7 @@ def _md5_file(path):
 def ensure_toolchain(guest):
     """Install the private o9c toolchain built from O9IRC_TOOLCHAIN_REF."""
     obj = OBJECTIVE
-    ref = os.environ.get("O9IRC_TOOLCHAIN_REF", "HEAD")
+    ref = os.environ.get("O9IRC_TOOLCHAIN_REF", "objective-9c-v0.4.0")
     obj_commit = subprocess.check_output(
         ["git", "-C", str(obj), "rev-parse", "--verify", f"{ref}^{{commit}}"],
         text=True).strip()
