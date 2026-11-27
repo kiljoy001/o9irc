@@ -139,9 +139,16 @@ def _session_run(p, n, command, timeout=60):
     return output, status, found
 
 
-def _rc_kill_loop(action):
-    return ("for (p in /proc/[0-9]*) { a=`{cat $p/args >[2]/dev/null}; "
-            "if (~ $a(2) o9irct-*) { " + action + " } }")
+def _rc_ours(action, root):
+    """Build rc that finds processes in this run's namespace and note groups."""
+    pattern = f"{root}/run/tmp /tmp".replace(".", r"\.")
+    return ("ids=(); "
+            "for (p in /proc/[0-9]*) { "
+            f"if (grep -s '{pattern}' $p/ns >[2]/dev/null) "
+            "ids=($ids `{cat $p/noteid >[2]/dev/null}) }; "
+            "for (p in /proc/[0-9]*) { "
+            "n=`{cat $p/noteid >[2]/dev/null}; "
+            "if (! ~ $#ids 0 && ~ $n $ids) { " + action + " } }")
 
 
 def cleanup_guest(conn_info):
@@ -152,21 +159,15 @@ def cleanup_guest(conn_info):
     try:
         session = _clone_session(p)
         nonce = "__O9IRC_CLEAN_" + secrets.token_hex(6) + "__"
-        verify = ("remain=(); "
-                  "for (p in /proc/[0-9]*) { a=`{cat $p/args >[2]/dev/null}; "
-                  "if (~ $a(2) o9irct-*) { echo REMAIN-PROC $p; "
-                  "remain=($remain $p) } }; "
-                  "for (f in /srv/o9irct-*) { if (test -e $f) "
-                  "{ echo REMAIN-SRV $f; remain=($remain $f) } }; "
-                  f"echo {nonce} $#remain")
+        verify_procs = ("remain=(); "
+                        + _rc_ours("echo REMAIN-PROC $p; remain=($remain $p)", root)
+                        + f"; echo {nonce} $#remain")
         remaining = None
         output = ""
         for attempt in range(5):
             _session_run(p, session,
-                         _rc_kill_loop("echo kill >$p/note >[2]/dev/null"), 60)
-            _session_run(p, session, f"rm -rf {root}/run </dev/null", 60)
-            _session_run(p, session, "rm -f /srv/o9irct-* </dev/null", 60)
-            output, _, _ = _session_run(p, session, verify, 60)
+                         _rc_ours("echo kill >$p/ctl >[2]/dev/null", root), 60)
+            output, _, _ = _session_run(p, session, verify_procs, 60)
             match = re.search(rf"^{re.escape(nonce)} (\d+)$", output, re.M)
             if not match:
                 raise RuntimeError("guest cleanup verification produced no result:\n"
@@ -177,7 +178,20 @@ def cleanup_guest(conn_info):
             if attempt < 4:
                 time.sleep(1)
         if remaining:
-            raise RuntimeError(f"guest cleanup left o9irct state:\n{output}")
+            raise RuntimeError(f"guest cleanup left o9irc processes:\n{output}")
+        _session_run(p, session, f"rm -rf {root}/run </dev/null", 60)
+        _session_run(p, session, "rm -f /srv/o9irct-* </dev/null", 60)
+        verify_srv = ("remain=(); "
+                      "for (f in /srv/o9irct-*) { if (test -e $f) "
+                      "{ echo REMAIN-SRV $f; remain=($remain $f) } }; "
+                      f"echo {nonce} $#remain")
+        output, _, _ = _session_run(p, session, verify_srv, 60)
+        match = re.search(rf"^{re.escape(nonce)} (\d+)$", output, re.M)
+        if not match:
+            raise RuntimeError("guest cleanup verification produced no result:\n"
+                               + output)
+        if int(match.group(1)):
+            raise RuntimeError(f"guest cleanup left o9irct service files:\n{output}")
     finally:
         if session is not None:
             try:
@@ -196,12 +210,15 @@ def _md5_file(path):
 
 
 def ensure_toolchain(guest):
-    """Install the private o9c toolchain built from objective-9c's HEAD."""
+    """Install the private o9c toolchain built from O9IRC_TOOLCHAIN_REF."""
     obj = OBJECTIVE
+    ref = os.environ.get("O9IRC_TOOLCHAIN_REF", "HEAD")
     obj_commit = subprocess.check_output(
-        ["git", "-C", str(obj), "rev-parse", "HEAD"], text=True).strip()
+        ["git", "-C", str(obj), "rev-parse", "--verify", f"{ref}^{{commit}}"],
+        text=True).strip()
     libtab_commit = subprocess.check_output(
-        ["git", "-C", str(obj), "rev-parse", "HEAD:libtab"], text=True).strip()
+        ["git", "-C", str(obj), "rev-parse", f"{obj_commit}:libtab"],
+        text=True).strip()
     ident = f"{obj_commit[:12]}-{libtab_commit[:12]}"
     tdir = f"{guest.root}/toolchain/{ident}"
 
@@ -214,7 +231,7 @@ def ensure_toolchain(guest):
     lib_tar = guest.workdir / f"libtab-{ident}.tar"
     merged = guest.workdir / f"toolchain-{ident}.tar"
     with obj_tar.open("wb") as out:
-        subprocess.run(["git", "-C", str(obj), "archive", "--format=tar", "HEAD"],
+        subprocess.run(["git", "-C", str(obj), "archive", "--format=tar", obj_commit],
                        stdout=out, check=True)
     with lib_tar.open("wb") as out:
         subprocess.run(["git", "-C", str(obj / "libtab"), "archive", "--format=tar",
@@ -226,7 +243,7 @@ def ensure_toolchain(guest):
                     body = source.extractfile(member) if member.isfile() else None
                     out.addfile(member, body)
 
-    print(f"o9irc: installing toolchain {ident}")
+    print(f"o9irc: installing toolchain {ident} (ref {ref}, commit {obj_commit[:12]})")
     guest.run(f"rm -rf {tdir} </dev/null", 60)
     guest.run(f"mkdir -p {guest.root}/toolchain </dev/null", 60)
     guest.push(merged, f"{tdir}.tar")
