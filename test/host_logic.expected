@@ -20,9 +20,11 @@ carol
 memberfind=0
 membercount=3
 memberprefix=<@+>
-prefix-add-existing=<>
+prefix-add-existing=<@+>
 prefix-add=<+@>
 prefix-remove=<+>
+prefix-remove-absent=<+>
+prefix-other-mode=<@>
 memberrename=<@+	alice
 	dave
 	carol

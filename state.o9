@@ -363,13 +363,14 @@ function IrcNamesAddRaw(string members, string token) string {
     return out;
 }
 
-// Apply one channel mode letter to a prefix set. Returns the updated set.
+// Apply one channel mode letter to a prefix set. Returns the updated set;
+// a change that does not alter the set returns a copy of it.
 function IrcPrefixApplyRaw(string prefixes, string sign, string mode) string {
     string out;
     c {
         uchar *p, *q;
         vlong len, i;
-        char add, wanted[2];
+        char add;
         int removing, present;
 
         out = o9_string_from_c("");
@@ -413,8 +414,11 @@ function IrcPrefixApplyRaw(string prefixes, string sign, string mode) string {
                     free(q);
                 }
             }
+        } else {
+            o9_string_release(out);
+            out = o9_string_new(o9_string_data(prefixes),
+                                o9_string_len(prefixes));
         }
-        USED(wanted);
     }
     return out;
 }

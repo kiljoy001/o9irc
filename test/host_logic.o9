@@ -100,6 +100,10 @@ main {
     print("prefix-add=<", mp2.take(), ">\n");
     Task<string> mp3 = spawn IrcPrefixApplyRaw("@+", "-", "o");
     print("prefix-remove=<", mp3.take(), ">\n");
+    Task<string> mp4 = spawn IrcPrefixApplyRaw("+", "-", "o");
+    print("prefix-remove-absent=<", mp4.take(), ">\n");
+    Task<string> mp5 = spawn IrcPrefixApplyRaw("@", "+", "k");
+    print("prefix-other-mode=<", mp5.take(), ">\n");
     Task<string> mrename = spawn IrcMemberRenameRaw(members, "bob", "dave");
     print("memberrename=<", mrename.take(), ">\n");
     Task<string> mremove = spawn IrcMemberRemoveRaw(members, "CAROL");
