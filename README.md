@@ -208,7 +208,11 @@ objective-9c's committed tree. `O9IRC_TOOLCHAIN_REF` selects the revision
 (default `HEAD`); `OBJECTIVE_9C_REPO` and `VTFS_REPO` locate the repositories
 (default next to this one). An installed toolchain is reused, and the tests
 run setup themselves. On a live-CD guest it is lost on reboot and rebuilt by
-the next run.
+the next run. With objective-9c 0.3.1 and later, spawned tasks share a proc,
+so the client's blocking `readline` and the service's blocking network read
+stall the other tasks and both tests fail;
+`O9IRC_TOOLCHAIN_REF=objective-9c-v0.3.0` builds the last toolchain before
+that change.
 
 Each run uses its own vtfs session with a private namespace. Files written
 under `/tmp` land in `/tmp/o9irc/run`, `$home` is `/tmp/o9irc-home`, and
