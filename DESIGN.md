@@ -113,18 +113,26 @@ limit applies to compressed bytes. Older complete lines are evicted when the
 limit is reached. Outgoing message bodies are split into multiple frames at
 UTF-8 boundaries when they exceed the 512-byte IRC limit. The conversation
 count defaults to 256 and is read once from `o9ircmaxconversations`.
-The GUI reads `networks.list`, follows `selected`, and rebinds its base path
-to `networks/<id>` when the selection changes. The network menu offers next,
-add, remove, connect, and disconnect; the status line shows the active network
-name. Conversation scroll positions remain local to each GUI. Its selection
-is local to each GUI, while the IRC data and commands stay in 9P. Monotonic
-event IDs are a future addition for clients that need lossless polling.
+The GUI reads `networks.list` and follows `selected`. At start the selected
+id must be listed; otherwise the first row is used, and `default` is only the
+fallback when the list is unreadable. The GUI rebinds its base path to
+`networks/<id>` when the selection changes. The left tree has one root row per
+network (display name and status) with that network's channels and `@nick`
+queries indented below; selection is `(network id, conversation key)`.
+Scroll positions are kept per `(network id, key)` and per network status view.
+The network menu offers add, edit, connect, disconnect, remove, next network,
+and cancel. Add opens an empty setup form; edit prefills from the selected
+network's profile. The status line shows the active network name. Selection
+and scroll positions are local to each GUI, while the IRC data and commands
+stay in 9P. Monotonic event IDs are a future addition for clients that need
+lossless polling.
 
 The 9P boundary is the contract: a terminal renderer, Rio GUI, or remote
-client can all consume the same views. UI event handlers only write to
-`input`; they do not call `NetDialRaw` or parse IRC protocol lines.
+client can all consume the same views. UI event handlers only write to view
+files (`input`, `network`, or a network's `connect`/`disconnect`); they do not
+call `NetDialRaw` or parse IRC protocol lines.
 
-The first Rio GUI in `gui.o9` follows mIRC's classic arrangement: network
+The first Rio GUI in `gui.o9` follows mIRC's classic arrangement: a per-network
 tree on the left, topic and conversation in the center, nick list on the
 right, and one input line along the bottom. The arrangement is based on
 [mIRC's own interface image](https://www.mirc.com/about.html) and a
@@ -133,8 +141,9 @@ o9c's libdraw functions and reads only the 9P view described above.
 It opens the existing `input` file through `uiio.o9`, because command writes
 must not attempt to create a new file on the live 9P tree.
 The toolbar and mouse button 3 open a native libdraw menu. Menu choices either
-change the GUI's local view selection or write a command to the 9P `input` file.
-The mouse wheel, PgUp/PgDn, and Home/End scroll the selected view.
+change the GUI's local view selection or write to the view (`input`, `network`,
+or a network's `connect`/`disconnect`). The mouse wheel, PgUp/PgDn, and
+Home/End scroll the selected view at its per-network position.
 
 ## Blocking I/O
 

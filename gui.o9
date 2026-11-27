@@ -49,6 +49,197 @@ function IrcUiIndexFieldRaw(string index, int64 row, bool name) string {
     return out;
 }
 
+// Compose the left tree for every listed network. Each network contributes a
+// "net:<id>" root row and its conversations as "<id>/<key>" rows. indexes is a
+// sequence of "id\n<conversations>\0" blocks; the NUL byte cannot occur in the
+// view files.
+function IrcUiTreeRaw(string networksList, string indexes) string {
+    string out;
+    c {
+        char *np, *nend, *ip, *iend, *line, *stop, *nxt, *fstart;
+        char *idp, *idend, *namep, *nameend, *statp, *statend;
+        char *bp, *bend, *bnl, *bidend, *conv, *cend, *cp, *ce, *ctab;
+        char *keyp, *keyend, *labp, *labend;
+        char *buf;
+        vlong cap, len, n, idlen, namelen, statuslen;
+        int rows, nf, netCount, convUsed, convBudget;
+
+        out = o9_string_from_c("");
+        np = o9_string_data(networksList);
+        nend = np + o9_string_len(networksList);
+        ip = o9_string_data(indexes);
+        iend = ip + o9_string_len(indexes);
+        cap = o9_string_len(networksList) + 65536;
+        if(cap < 4096)
+            cap = 4096;
+        buf = malloc(cap);
+        if(buf == nil)
+            goto treeout;
+        len = 0;
+        rows = 0;
+        netCount = 0;
+        line = np;
+        while(line < nend){
+            stop = memchr(line, '\n', nend-line);
+            if(stop == nil)
+                stop = nend;
+            if(stop > line)
+                netCount++;
+            line = stop < nend ? stop + 1 : nend;
+        }
+        convBudget = 64 - netCount;
+        if(convBudget < 0)
+            convBudget = 0;
+        convUsed = 0;
+        line = np;
+        while(line < nend && rows < 64){
+            stop = memchr(line, '\n', nend-line);
+            if(stop == nil)
+                stop = nend;
+            if(stop > line){
+                idp = line; idend = line;
+                namep = line; nameend = line;
+                statp = line; statend = line;
+                fstart = line;
+                nf = 0;
+                nxt = line;
+                while(nxt <= stop){
+                    if(nxt == stop || *nxt == '\t'){
+                        if(nf == 0){ idp = fstart; idend = nxt; }
+                        else if(nf == 1){ namep = fstart; nameend = nxt; }
+                        else if(nf == 3){ statp = fstart; statend = nxt; }
+                        nf++;
+                        fstart = nxt + 1;
+                    }
+                    nxt++;
+                }
+                idlen = idend - idp;
+                namelen = nameend - namep;
+                statuslen = statend - statp;
+                if(idlen > 0){
+                    n = snprint(buf+len, cap-len, "net:%.*s\t", (int)idlen, idp);
+                    if(n < 0 || n >= cap-len)
+                        goto treefull;
+                    len += n;
+                    if(namelen > 0)
+                        n = snprint(buf+len, cap-len, "%.*s", (int)namelen, namep);
+                    else
+                        n = snprint(buf+len, cap-len, "%.*s", (int)idlen, idp);
+                    if(n < 0 || n >= cap-len)
+                        goto treefull;
+                    len += n;
+                    if(statuslen > 0){
+                        n = snprint(buf+len, cap-len, " (%.*s)",
+                            (int)statuslen, statp);
+                        if(n < 0 || n >= cap-len)
+                            goto treefull;
+                        len += n;
+                    }
+                    n = snprint(buf+len, cap-len, "\n");
+                    if(n < 0 || n >= cap-len)
+                        goto treefull;
+                    len += n;
+                    rows++;
+                    bp = ip;
+                    while(bp < iend){
+                        bend = memchr(bp, 0, iend-bp);
+                        if(bend == nil)
+                            bend = iend;
+                        bnl = memchr(bp, '\n', bend-bp);
+                        bidend = bnl != nil ? bnl : bend;
+                        if(bidend - bp == idlen && memcmp(bp, idp, idlen) == 0){
+                            conv = bnl != nil ? bnl + 1 : bend;
+                            cend = bend;
+                            cp = conv;
+                            while(cp < cend && rows < 64 && convUsed < convBudget){
+                                ce = memchr(cp, '\n', cend-cp);
+                                if(ce == nil)
+                                    ce = cend;
+                                if(ce > cp){
+                                    ctab = memchr(cp, '\t', ce-cp);
+                                    if(ctab != nil){
+                                        keyp = cp;
+                                        keyend = ctab;
+                                        labp = ctab + 1;
+                                        labend = ce;
+                                        if(keyend > keyp){
+                                            n = snprint(buf+len, cap-len,
+                                                "%.*s/%.*s\t%.*s\n",
+                                                (int)idlen, idp,
+                                                (int)(keyend-keyp), keyp,
+                                                (int)(labend-labp), labp);
+                                            if(n < 0 || n >= cap-len)
+                                                goto treefull;
+                                            len += n;
+                                            rows++;
+                                            convUsed++;
+                                        }
+                                    }
+                                }
+                                cp = ce < cend ? ce + 1 : cend;
+                            }
+                            break;
+                        }
+                        bp = bend < iend ? bend + 1 : iend;
+                    }
+                }
+            }
+            line = stop < nend ? stop + 1 : nend;
+        }
+    treefull:
+        out = o9_string_new(buf, len);
+        free(buf);
+    treeout:
+        ;
+    }
+    return out;
+}
+
+// Return one field of a tree row: 0 network id, 1 conversation key (empty for
+// root rows), 2 label.
+function IrcUiTreeRowRaw(string tree, int64 row, int64 field) string {
+    string out;
+    c {
+        char *p, *end, *nl, *tab, *slash, *q;
+        vlong i, n;
+        int root;
+
+        out = o9_string_from_c("");
+        p = o9_string_data(tree);
+        end = p + o9_string_len(tree);
+        for(i = 0; i < row && p < end; i++){
+            nl = memchr(p, '\n', end-p);
+            p = nl != nil ? nl + 1 : end;
+        }
+        if(p >= end)
+            goto rowout;
+        nl = memchr(p, '\n', end-p);
+        if(nl == nil)
+            nl = end;
+        tab = memchr(p, '\t', nl-p);
+        if(tab == nil)
+            goto rowout;
+        if(field == 2){
+            out = o9_string_new(tab+1, nl-(tab+1));
+            goto rowout;
+        }
+        root = tab-p >= 4 && memcmp(p, "net:", 4) == 0;
+        slash = memchr(p, '/', tab-p);
+        if(field == 0){
+            if(root){ q = p+4; n = tab-q; }
+            else if(slash != nil){ q = p; n = slash-p; }
+            else { q = p; n = tab-p; }
+            out = o9_string_new(q, n);
+        } else if(field == 1){
+            if(!root && slash != nil)
+                out = o9_string_new(slash+1, tab-(slash+1));
+        }
+    rowout:
+        ;
+    }
+    return out;
+}
+
 // Keep the identity distinct from the controls without changing Rio's
 // familiar text and menu behavior. Fall back to the active font if needed.
 function IrcUiTitleRaw(int64 canvas, string label, int64 x, int64 y) int64 {
@@ -657,7 +848,7 @@ function IrcUiHitChatRaw(string value, int64 width, int64 height, int64 back,
 function IrcUiFrameRaw(int64 canvas, int64 width, int64 height,
                        string connection, bool statusView,
                        string room, string topic, int64 tick,
-                       string conversations, string selectedKey, string nicks,
+                       string tree, string selectedKey, string nicks,
                        string input) int64 {
     use { draw }
     int64 out;
@@ -840,17 +1031,19 @@ function IrcUiFrameRaw(int64 canvas, int64 width, int64 height,
 
         /* conversation tree */
         {
-            char *p, *end, *nl, *tab, *name, *prefix;
+            char *p, *end, *nl, *tab, *slash, *name, *prefix;
             char label[128];
-            Image *ink, *highlight;
+            Image *ink, *rootink, *highlight, *rowink;
             Rectangle clip, oldclip;
             Rune rune;
             int row, y, n, namelen, step, abbreviated, prefixwidth, maxwidth;
+            int xoff, root;
 
             ink = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, 0x243950ff);
+            rootink = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, 0x173a64ff);
             highlight = allocimage(display, Rect(0, 0, 1, 1), screen->chan, 1, 0xd5e7faff);
-            p = o9_string_data(conversations);
-            end = p + (p != nil ? o9_string_len(conversations) : 0);
+            p = o9_string_data(tree);
+            end = p + (p != nil ? o9_string_len(tree) : 0);
             row = 0;
             while(p < end && row < 64){
                 y = 159 + row*22;
@@ -865,11 +1058,21 @@ function IrcUiFrameRaw(int64 canvas, int64 width, int64 height,
                        memcmp(p, o9_string_data(selectedKey), tab-p) == 0)
                         draw(screen, Rect(screen->r.min.x+26, screen->r.min.y+y-3,
                             screen->r.min.x+164, screen->r.min.y+y+19), highlight, nil, ZP);
+                    root = tab-p >= 4 && memcmp(p, "net:", 4) == 0;
+                    prefix = "";
+                    if(!root){
+                        slash = memchr(p, '/', tab-p);
+                        if(slash != nil && tab-(slash+1) >= 6 &&
+                           memcmp(slash+1, "users/", 6) == 0)
+                            prefix = "@";
+                    }
+                    xoff = root ? 32 : 44;
                     name = tab+1;
                     namelen = nl-name;
-                    prefix = tab-p >= 6 && memcmp(p, "users/", 6) == 0 ? "@" : "";
                     prefixwidth = stringwidth(font, prefix);
-                    maxwidth = 164-34-4;
+                    maxwidth = 164-xoff-4;
+                    if(maxwidth < 1)
+                        maxwidth = 1;
                     n = 0;
                     while(n < namelen){
                         step = chartorune(&rune, name+n);
@@ -889,14 +1092,15 @@ function IrcUiFrameRaw(int64 canvas, int64 width, int64 height,
                         }
                     snprint(label, sizeof label, "%s%.*s%s", prefix, n, name,
                         abbreviated ? "..." : "");
-                    if(ink != nil){
+                    rowink = root ? rootink : ink;
+                    if(rowink != nil){
                         oldclip = screen->clipr;
-                        clip = Rect(screen->r.min.x+34, screen->r.min.y+y,
+                        clip = Rect(screen->r.min.x+xoff, screen->r.min.y+y,
                             screen->r.min.x+164, screen->r.min.y+y+font->height);
                         if(rectclip(&clip, oldclip)){
                             replclipr(screen, 0, clip);
-                            string(screen, Pt(screen->r.min.x+34, screen->r.min.y+y),
-                                ink, ZP, font, label);
+                            string(screen, Pt(screen->r.min.x+xoff, screen->r.min.y+y),
+                                rowink, ZP, font, label);
                             replclipr(screen, 0, oldclip);
                         }
                     }
@@ -906,6 +1110,8 @@ function IrcUiFrameRaw(int64 canvas, int64 width, int64 height,
             }
             if(ink != nil)
                 freeimage(ink);
+            if(rootink != nil)
+                freeimage(rootink);
             if(highlight != nil)
                 freeimage(highlight);
         }
@@ -1344,7 +1550,7 @@ function IrcUiPaintSetup(int64 canvas, int64 width, int64 height,
 
 function IrcUiPaint(int64 canvas, int64 width, int64 height, string connection,
                     string channel, string topic, string transcript, string statuslog,
-                    string nicks, string input, string conversations, string selectedKey,
+                    string nicks, string input, string tree, string selectedKey,
                     bool statusView, int64 scrollBack, int64 labelTick,
                     int64 selectionStart, int64 selectionEnd, bool flushNow) int64 {
     int64 chatWidth = width - 340;
@@ -1393,7 +1599,7 @@ function IrcUiPaint(int64 canvas, int64 width, int64 height, string connection,
         heading = marked;
     }
     Task<int64> frame = spawn IrcUiFrameRaw(canvas, width, height, connection, statusView,
-                                            room, heading, labelTick, conversations,
+                                            room, heading, labelTick, tree,
                                             selectedKey, nicks, input);
     int64 frameFlags = frame.await();
     int64 roomScrolling = frameFlags & 1;
@@ -1469,6 +1675,23 @@ class IrcSetup {
 
     method bool visible() { return opened; }
 
+    method void clearFields() {
+        host.dispose();
+        host = "";
+        port.dispose();
+        port = "6667";
+        nick.dispose();
+        nick = "";
+        channel.dispose();
+        channel = "";
+        realName.dispose();
+        realName = "";
+        tls = false;
+        trustPath.dispose();
+        trustPath = "";
+        loaded = false;
+    }
+
     method void show() {
         opened = true;
         adding = false;
@@ -1477,6 +1700,7 @@ class IrcSetup {
     }
 
     method void showAdd() {
+        clearFields();
         opened = true;
         adding = true;
         focus = 0;
@@ -1698,13 +1922,42 @@ function IrcUiRun() int64 {
         Task<string> arg = spawn ProcessArgRaw(2);
         mountPoint = arg.take();
     }
-    string selectedNetwork = "default";
-    string pendingNetwork = "";
-    string networks = "";
-    string base = cat(cat(cat(mountPoint, "/view/networks/"), selectedNetwork), "/");
     string networksListPath = cat(mountPoint, "/view/networks.list");
     string networkInputPath = cat(mountPoint, "/view/network");
     string selectedPath = cat(mountPoint, "/view/selected");
+    string selectedNetwork = "default";
+    string pendingNetwork = "";
+    string pendingKey = "";
+    string pendingName = "";
+    bool pendingStatus = false;
+    string tree = "";
+    string treeSep = chr(0);
+    // Read the list and the selected id before the first paint.
+    string bootNetworks = readfile(networksListPath);
+    string bootSelectedRaw = readfile(selectedPath);
+    Task<string> bootTrim = spawn StringTrimRaw(bootSelectedRaw);
+    string bootSelected = bootTrim.take();
+    bootSelectedRaw.dispose();
+    string chosenNetwork = "";
+    if(len(bootSelected) > 0) {
+        Task<string> listed = spawn IrcUiNetworkFieldRaw(bootNetworks, bootSelected, 0);
+        string listedId = listed.take();
+        if(len(listedId) > 0) { chosenNetwork = cat(bootSelected, ""); }
+        listedId.dispose();
+    }
+    if(len(chosenNetwork) == 0 && len(bootNetworks) > 0) {
+        Task<string> first = spawn IrcUiIndexFieldRaw(bootNetworks, 0, false);
+        chosenNetwork = first.take();
+    }
+    if(len(chosenNetwork) > 0) {
+        selectedNetwork.dispose();
+        selectedNetwork = chosenNetwork;
+    } else {
+        chosenNetwork.dispose();
+    }
+    bootSelected.dispose();
+    string networks = bootNetworks;
+    string base = cat(cat(cat(mountPoint, "/view/networks/"), selectedNetwork), "/");
     Task<int64> opened = spawn DrawCanvasOpenRaw("o9irc", 960, 660);
     int64 canvas = opened.take();
     if(canvas <= 0) {
@@ -1715,6 +1968,7 @@ function IrcUiRun() int64 {
         int64 width = 960;
         int64 height = 660;
         string connection = "waiting for 9P view";
+        string notice = "";
         string channel = "";
         string topic = "";
         string transcript = "";
@@ -1865,10 +2119,24 @@ function IrcUiRun() int64 {
                             "message nick", "quit IRC", "network...", "copy selection");
                         int64 choice = picked.take();
                         if(choice == 0) {
+                            setup.clearFields();
+                            setup.load(profilePath);
                             setup.show();
                             setupDirty = true;
                         } else if(choice == 1) {
-                            statusView = true;
+                            if(!statusView) {
+                                if(len(selectedKey) > 0) {
+                                    string ck = cat(cat(cat("c:", selectedNetwork), "/"),
+                                                    selectedKey);
+                                    scrolls[ck] = channelBack;
+                                    ck.dispose();
+                                }
+                                statusView = true;
+                                string sk = cat("s:", selectedNetwork);
+                                if(scrolls.Has(sk)) { statusBack = scrolls[sk]; }
+                                else { statusBack = 0; }
+                                sk.dispose();
+                            }
                             selectionStart = -1;
                             selectionEnd = -1;
                             selecting = false;
@@ -1894,39 +2162,66 @@ function IrcUiRun() int64 {
                             dirty = true;
                         } else if(choice == 6) {
                             Task<int64> networkPicked = spawn DrawMenuHitRaw(canvas, button,
-                                x, y, buttons, 6, "next network", "add network",
-                                "remove network", "connect", "disconnect", "cancel",
-                                "", "");
+                                x, y, buttons, 7, "add network", "edit network",
+                                "connect", "disconnect", "remove network",
+                                "next network", "cancel", "");
                             int64 networkChoice = networkPicked.take();
                             if(networkChoice == 0) {
+                                setup.showAdd();
+                                setupDirty = true;
+                            } else if(networkChoice == 1) {
+                                setup.clearFields();
+                                setup.load(profilePath);
+                                setup.show();
+                                setupDirty = true;
+                            } else if(networkChoice == 2) {
+                                string connectPath = cat(base, "connect");
+                                Task<int64> connected = spawn IrcUiWriteInputRaw(
+                                    connectPath, "connect\n");
+                                if(connected.take() < 0) {
+                                    notice.dispose();
+                                    notice = "network connect rejected";
+                                }
+                                connectPath.dispose();
+                                dirty = true;
+                            } else if(networkChoice == 3) {
+                                string disconnectPath = cat(base, "disconnect");
+                                Task<int64> disconnected = spawn IrcUiWriteInputRaw(
+                                    disconnectPath, "disconnect\n");
+                                if(disconnected.take() < 0) {
+                                    notice.dispose();
+                                    notice = "network disconnect rejected";
+                                }
+                                disconnectPath.dispose();
+                                dirty = true;
+                            } else if(networkChoice == 4) {
+                                if(cmp(selectedNetwork, "default") == 0) {
+                                    notice.dispose();
+                                    notice = "the default network cannot be removed";
+                                } else {
+                                    string removeCommand = cat(cat("remove\t",
+                                                                  selectedNetwork), "\n");
+                                    Task<int64> removed = spawn IrcUiWriteInputRaw(
+                                        networkInputPath, removeCommand);
+                                    if(removed.take() < 0) {
+                                        notice.dispose();
+                                        notice = "network removal rejected";
+                                    }
+                                    removeCommand.dispose();
+                                }
+                                dirty = true;
+                            } else if(networkChoice == 5) {
                                 Task<string> nextNetwork = spawn IrcUiNextNetworkRaw(networks,
                                                                                     selectedNetwork);
                                 string nextId = nextNetwork.take();
                                 if(len(nextId) > 0 && cmp(nextId, selectedNetwork) != 0) {
                                     pendingNetwork.dispose();
                                     pendingNetwork = cat(nextId, "");
+                                    pendingKey.dispose(); pendingKey = "";
+                                    pendingName.dispose(); pendingName = "";
+                                    pendingStatus = false;
                                 }
                                 nextId.dispose();
-                            } else if(networkChoice == 1) {
-                                setup.showAdd();
-                                setupDirty = true;
-                            } else if(networkChoice == 2) {
-                                string removeCommand = cat(cat("remove\t", selectedNetwork), "\n");
-                                Task<int64> removed = spawn IrcUiWriteInputRaw(networkInputPath,
-                                                                              removeCommand);
-                                if(removed.take() < 0) {
-                                    connection.dispose();
-                                    connection = "network removal rejected";
-                                }
-                                removeCommand.dispose();
-                            } else if(networkChoice == 3) {
-                                Task<int64> connected = spawn IrcUiWriteInputRaw(inputPath,
-                                                                                "connect\n");
-                                connected.take();
-                            } else if(networkChoice == 4) {
-                                Task<int64> disconnected = spawn IrcUiWriteInputRaw(inputPath,
-                                                                                   "disconnect\n");
-                                disconnected.take();
                             }
                         } else if(choice == 7) {
                             copySelected = true;
@@ -1936,33 +2231,103 @@ function IrcUiRun() int64 {
                     } else if(pressed && !mouseDown) {
                         if((y >= 40 && y < 68 && x >= 6 && x < 96) ||
                            (y >= 102 && y < 128 && x >= 18 && x < 170)) {
-                            statusView = true;
+                            if(!statusView) {
+                                if(len(selectedKey) > 0) {
+                                    string ck = cat(cat(cat("c:", selectedNetwork), "/"),
+                                                    selectedKey);
+                                    scrolls[ck] = channelBack;
+                                    ck.dispose();
+                                }
+                                statusView = true;
+                                string sk = cat("s:", selectedNetwork);
+                                if(scrolls.Has(sk)) { statusBack = scrolls[sk]; }
+                                else { statusBack = 0; }
+                                sk.dispose();
+                            }
                             selectionStart = -1;
                             selectionEnd = -1;
                             selecting = false;
                             dirty = true;
                         } else if(y >= 156 && y < height - 68 && x >= 18 && x < 170) {
                             int64 row = (y - 156) / 22;
-                            Task<string> newKey = spawn IrcUiIndexFieldRaw(conversations, row, false);
-                            string chosen = newKey.take();
-                            if(len(chosen) > 0 && cmp(chosen, selectedKey) != 0) {
-                                if(len(selectedKey) > 0) { scrolls[selectedKey] = channelBack; }
-                                selectedKey.dispose(); selectedName.dispose();
-                                selectedKey = chosen;
-                                Task<string> newName = spawn IrcUiIndexFieldRaw(conversations, row, true);
-                                selectedName = newName.take();
-                                channelBack = 0;
-                                if(scrolls.Has(selectedKey)) { channelBack = scrolls[selectedKey]; }
-                            } else {
-                                chosen.dispose();
+                            Task<string> rowNet = spawn IrcUiTreeRowRaw(tree, row, 0);
+                            Task<string> rowKey = spawn IrcUiTreeRowRaw(tree, row, 1);
+                            Task<string> rowLabel = spawn IrcUiTreeRowRaw(tree, row, 2);
+                            string clickedNet = rowNet.take();
+                            string clickedKey = rowKey.take();
+                            string clickedLabel = rowLabel.take();
+                            if(len(clickedNet) > 0) {
+                                // Save the scroll of the view we are leaving.
+                                if(statusView) {
+                                    string sk = cat("s:", selectedNetwork);
+                                    scrolls[sk] = statusBack;
+                                    sk.dispose();
+                                } else if(len(selectedKey) > 0) {
+                                    string ck = cat(cat(cat("c:", selectedNetwork), "/"),
+                                                    selectedKey);
+                                    scrolls[ck] = channelBack;
+                                    ck.dispose();
+                                }
+                                if(len(clickedKey) == 0) {
+                                    if(cmp(clickedNet, selectedNetwork) == 0) {
+                                        statusView = true;
+                                        string sk = cat("s:", selectedNetwork);
+                                        if(scrolls.Has(sk)) { statusBack = scrolls[sk]; }
+                                        else { statusBack = 0; }
+                                        sk.dispose();
+                                    } else {
+                                        pendingNetwork.dispose();
+                                        pendingNetwork = cat(clickedNet, "");
+                                        pendingKey.dispose(); pendingKey = "";
+                                        pendingName.dispose(); pendingName = "";
+                                        pendingStatus = true;
+                                    }
+                                } else {
+                                    if(cmp(clickedNet, selectedNetwork) == 0) {
+                                        selectedKey.dispose();
+                                        selectedKey = cat(clickedKey, "");
+                                        selectedName.dispose();
+                                        selectedName = cat(clickedLabel, "");
+                                        statusView = false;
+                                        string ck = cat(cat(cat("c:", selectedNetwork), "/"),
+                                                        selectedKey);
+                                        if(scrolls.Has(ck)) { channelBack = scrolls[ck]; }
+                                        else { channelBack = 0; }
+                                        ck.dispose();
+                                    } else {
+                                        pendingNetwork.dispose();
+                                        pendingNetwork = cat(clickedNet, "");
+                                        pendingKey.dispose();
+                                        pendingKey = cat(clickedKey, "");
+                                        pendingName.dispose();
+                                        pendingName = cat(clickedLabel, "");
+                                        pendingStatus = false;
+                                    }
+                                }
                             }
-                            statusView = false;
+                            clickedNet.dispose();
+                            clickedKey.dispose();
+                            clickedLabel.dispose();
                             selectionStart = -1;
                             selectionEnd = -1;
                             selecting = false;
                             dirty = true;
                         } else if(y >= 40 && y < 68 && x >= 96 && x < width - 12) {
-                            statusView = false;
+                            if(statusView) {
+                                string sk = cat("s:", selectedNetwork);
+                                scrolls[sk] = statusBack;
+                                sk.dispose();
+                                statusView = false;
+                                if(len(selectedKey) > 0) {
+                                    string ck = cat(cat(cat("c:", selectedNetwork), "/"),
+                                                    selectedKey);
+                                    if(scrolls.Has(ck)) { channelBack = scrolls[ck]; }
+                                    else { channelBack = 0; }
+                                    ck.dispose();
+                                } else {
+                                    channelBack = 0;
+                                }
+                            }
                             selectionStart = -1;
                             selectionEnd = -1;
                             selecting = false;
@@ -2090,7 +2455,7 @@ function IrcUiRun() int64 {
                     dirty = true;
                 }
             }
-            if(setup.load(profilePath)) {
+            if(!(setup.visible() && setup.adding) && setup.load(profilePath)) {
                 if(setup.visible()) { setupDirty = true; }
                 else { dirty = true; }
             }
@@ -2103,6 +2468,10 @@ function IrcUiRun() int64 {
                     Task<string> firstName = spawn IrcUiIndexFieldRaw(conversations, 0, true);
                     selectedKey = firstKey.take();
                     selectedName = firstName.take();
+                    string ck = cat(cat(cat("c:", selectedNetwork), "/"), selectedKey);
+                    if(scrolls.Has(ck)) { channelBack = scrolls[ck]; }
+                    else { channelBack = 0; }
+                    ck.dispose();
                 }
                 dirty = true;
             } else {
@@ -2130,6 +2499,9 @@ function IrcUiRun() int64 {
                 if(!foundNetwork && len(firstNetwork) > 0) {
                     pendingNetwork.dispose();
                     pendingNetwork = cat(firstNetwork, "");
+                    pendingKey.dispose(); pendingKey = "";
+                    pendingName.dispose(); pendingName = "";
+                    pendingStatus = false;
                 }
                 firstNetwork.dispose();
                 dirty = true;
@@ -2141,11 +2513,69 @@ function IrcUiRun() int64 {
             string chosenNetwork = trimmedSelected.take();
             nextSelected.dispose();
             if(len(chosenNetwork) > 0 && cmp(chosenNetwork, selectedNetwork) != 0) {
-                pendingNetwork.dispose();
-                pendingNetwork = cat(chosenNetwork, "");
+                Task<string> listed = spawn IrcUiNetworkFieldRaw(networks, chosenNetwork, 0);
+                string listedId = listed.take();
+                if(len(listedId) > 0) {
+                    pendingNetwork.dispose();
+                    pendingNetwork = cat(chosenNetwork, "");
+                    pendingKey.dispose(); pendingKey = "";
+                    pendingName.dispose(); pendingName = "";
+                    pendingStatus = false;
+                }
+                listedId.dispose();
             }
             chosenNetwork.dispose();
+            // Compose the full left tree from every listed network's index.
+            string nextIndexes = "";
+            Task<int64> netRowsTask = spawn StringCountRaw(networks, "\n");
+            int64 netRows = netRowsTask.take();
+            int64 netRow = 0;
+            while(netRow < netRows) {
+                Task<string> netRowTask = spawn StringFieldRaw(networks, "\n", netRow);
+                string netRowText = netRowTask.take();
+                Task<string> netIdTask = spawn StringFieldRaw(netRowText, "\t", 0);
+                string netId = netIdTask.take();
+                if(len(netId) > 0) {
+                    string convText;
+                    if(cmp(netId, selectedNetwork) == 0) {
+                        convText = cat(conversations, "");
+                    } else {
+                        string convPath = cat(cat(cat(mountPoint, "/view/networks/"),
+                                                  netId), "/conversations");
+                        convText = readfile(convPath);
+                        convPath.dispose();
+                    }
+                    string block = cat(cat(cat(netId, "\n"), convText), treeSep);
+                    string merged = cat(nextIndexes, block);
+                    nextIndexes.dispose();
+                    nextIndexes = merged;
+                    block.dispose();
+                    convText.dispose();
+                }
+                netId.dispose();
+                netRowText.dispose();
+                netRow = netRow + 1;
+            }
+            Task<string> treeTask = spawn IrcUiTreeRaw(networks, nextIndexes);
+            string nextTree = treeTask.take();
+            nextIndexes.dispose();
+            if(cmp(nextTree, tree) != 0) {
+                tree.dispose();
+                tree = nextTree;
+                dirty = true;
+            } else {
+                nextTree.dispose();
+            }
             if(len(pendingNetwork) > 0 && cmp(pendingNetwork, selectedNetwork) != 0) {
+                if(statusView) {
+                    string sk = cat("s:", selectedNetwork);
+                    scrolls[sk] = statusBack;
+                    sk.dispose();
+                } else if(len(selectedKey) > 0) {
+                    string ck = cat(cat(cat("c:", selectedNetwork), "/"), selectedKey);
+                    scrolls[ck] = channelBack;
+                    ck.dispose();
+                }
                 selectedNetwork.dispose();
                 selectedNetwork = cat(pendingNetwork, "");
                 base.dispose();
@@ -2172,6 +2602,21 @@ function IrcUiRun() int64 {
                 statusView = false;
                 channelBack = 0;
                 statusBack = 0;
+                if(pendingStatus) {
+                    statusView = true;
+                    string sk = cat("s:", selectedNetwork);
+                    if(scrolls.Has(sk)) { statusBack = scrolls[sk]; }
+                    else { statusBack = 0; }
+                    sk.dispose();
+                } else if(len(pendingKey) > 0) {
+                    selectedKey = cat(pendingKey, "");
+                    selectedName = cat(pendingName, "");
+                    statusView = false;
+                    string ck = cat(cat(cat("c:", selectedNetwork), "/"), selectedKey);
+                    if(scrolls.Has(ck)) { channelBack = scrolls[ck]; }
+                    else { channelBack = 0; }
+                    ck.dispose();
+                }
                 setup.loaded = false;
                 basePainted = false;
                 dirty = true;
@@ -2182,6 +2627,9 @@ function IrcUiRun() int64 {
                 selectCommand.dispose();
                 pendingNetwork.dispose();
                 pendingNetwork = "";
+                pendingKey.dispose(); pendingKey = "";
+                pendingName.dispose(); pendingName = "";
+                pendingStatus = false;
             }
             if(cmp(activePathKey, selectedKey) != 0) {
                 activePathKey.dispose(); topicPath.dispose(); transcriptPath.dispose(); nicksPath.dispose();
@@ -2262,16 +2710,30 @@ function IrcUiRun() int64 {
                     networkName.dispose();
                     networkName = cat(selectedNetwork, "");
                 }
-                string shownConnection = cat(cat(cat("[", networkName), "] "), connection);
+                string shownConnection;
+                if(len(notice) > 0) {
+                    shownConnection = cat(cat(cat("[", networkName), "] "), notice);
+                } else {
+                    shownConnection = cat(cat(cat("[", networkName), "] "), connection);
+                }
+                string treeHighlight = "";
+                if(statusView) {
+                    treeHighlight = cat("net:", selectedNetwork);
+                } else if(len(selectedKey) > 0) {
+                    treeHighlight = cat(cat(selectedNetwork, "/"), selectedKey);
+                }
                 Task<int64> painted = spawn IrcUiPaint(canvas, width, height, shownConnection, channel,
                                                          topic, transcript, statuslog, nicks, input,
-                                                         conversations, selectedKey,
+                                                         tree, treeHighlight,
                                                          statusView, scrollBack, labelTick,
                                                          selectionStart, selectionEnd,
                                                          !setup.visible());
                 labelsScrolling = painted.take() != 0;
+                treeHighlight.dispose();
                 shownConnection.dispose();
                 networkName.dispose();
+                notice.dispose();
+                notice = "";
                 if(setup.visible()) { setup.paint(canvas, width, height); }
                 basePainted = true;
                 dirty = false;
@@ -2299,7 +2761,7 @@ function IrcUiRun() int64 {
             }
         }
         Task<int64> closed = spawn DrawCanvasCloseRaw(canvas);
-        closed.take(); statusPath.dispose(); channelPath.dispose(); conversationsPath.dispose(); topicPath.dispose(); transcriptPath.dispose(); statuslogPath.dispose(); eventsPath.dispose(); nicksPath.dispose(); inputPath.dispose(); profilePath.dispose(); connection.dispose(); channel.dispose(); topic.dispose(); transcript.dispose(); statuslog.dispose(); nicks.dispose(); input.dispose(); conversations.dispose(); selectedKey.dispose(); selectedName.dispose(); activePathKey.dispose(); base.dispose(); networks.dispose(); selectedNetwork.dispose(); pendingNetwork.dispose(); networksListPath.dispose(); networkInputPath.dispose(); selectedPath.dispose(); mountPoint.dispose();
+        closed.take(); statusPath.dispose(); channelPath.dispose(); conversationsPath.dispose(); topicPath.dispose(); transcriptPath.dispose(); statuslogPath.dispose(); eventsPath.dispose(); nicksPath.dispose(); inputPath.dispose(); profilePath.dispose(); connection.dispose(); notice.dispose(); channel.dispose(); topic.dispose(); transcript.dispose(); statuslog.dispose(); nicks.dispose(); input.dispose(); conversations.dispose(); selectedKey.dispose(); selectedName.dispose(); activePathKey.dispose(); base.dispose(); networks.dispose(); selectedNetwork.dispose(); pendingNetwork.dispose(); pendingKey.dispose(); pendingName.dispose(); tree.dispose(); treeSep.dispose(); networksListPath.dispose(); networkInputPath.dispose(); selectedPath.dispose(); mountPoint.dispose();
     }
     return 0;
 }

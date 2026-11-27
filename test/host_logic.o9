@@ -294,6 +294,54 @@ main {
     print("otherhitstart=", o0.take() == 0, "\n");
     other.dispose();
 
+    // Multi-network tree composition and row decoding.
+    string treeSep = chr(0);
+    string treeNets = "default\tDefault\tirc.example\tconnected\nlibera\tLibera\tirc.libera.chat\tdisconnected\noftc\tOFTC\tirc.oftc.net\tconnected\n";
+    string treeIndexes = cat(cat(cat(cat("default\n",
+        "channels/2361\t#alpha\nusers/626f62\tbob\n"), treeSep),
+        cat(cat("libera\n", "channels/2362\t#beta\n"), treeSep)),
+        cat(cat("oftc\n", ""), treeSep));
+    Task<string> treeTask = spawn IrcUiTreeRaw(treeNets, treeIndexes);
+    string tree = treeTask.take();
+    Task<string> treeShownTask = spawn StringReplaceRaw(tree, "\t", "|");
+    string treeShown = treeShownTask.take();
+    print("tree=<", treeShown, ">\n");
+    Task<string> tr0net = spawn IrcUiTreeRowRaw(tree, 0, 0);
+    Task<string> tr0key = spawn IrcUiTreeRowRaw(tree, 0, 1);
+    Task<string> tr0label = spawn IrcUiTreeRowRaw(tree, 0, 2);
+    print("treerow0=<", tr0net.take(), "|", tr0key.take(), "|", tr0label.take(), ">\n");
+    Task<string> tr1net = spawn IrcUiTreeRowRaw(tree, 1, 0);
+    Task<string> tr1key = spawn IrcUiTreeRowRaw(tree, 1, 1);
+    Task<string> tr1label = spawn IrcUiTreeRowRaw(tree, 1, 2);
+    print("treerow1=<", tr1net.take(), "|", tr1key.take(), "|", tr1label.take(), ">\n");
+    Task<string> tr2net = spawn IrcUiTreeRowRaw(tree, 2, 0);
+    Task<string> tr2key = spawn IrcUiTreeRowRaw(tree, 2, 1);
+    Task<string> tr2label = spawn IrcUiTreeRowRaw(tree, 2, 2);
+    print("treerow2=<", tr2net.take(), "|", tr2key.take(), "|", tr2label.take(), ">\n");
+    Task<string> tr3net = spawn IrcUiTreeRowRaw(tree, 3, 0);
+    Task<string> tr3key = spawn IrcUiTreeRowRaw(tree, 3, 1);
+    Task<string> tr3label = spawn IrcUiTreeRowRaw(tree, 3, 2);
+    print("treeroot=<", tr3net.take(), "|", tr3key.take(), "|", tr3label.take(), ">\n");
+    Task<string> tr4net = spawn IrcUiTreeRowRaw(tree, 4, 0);
+    Task<string> tr4key = spawn IrcUiTreeRowRaw(tree, 4, 1);
+    Task<string> tr4label = spawn IrcUiTreeRowRaw(tree, 4, 2);
+    print("treeconv=<", tr4net.take(), "|", tr4key.take(), "|", tr4label.take(), ">\n");
+    Task<string> tr5net = spawn IrcUiTreeRowRaw(tree, 5, 0);
+    Task<string> tr5key = spawn IrcUiTreeRowRaw(tree, 5, 1);
+    Task<string> tr5label = spawn IrcUiTreeRowRaw(tree, 5, 2);
+    print("treeempty=<", tr5net.take(), "|", tr5key.take(), "|", tr5label.take(), ">\n");
+    string treeNets2 = "default\tDefault\tirc.example\tconnected\nlibera\tLibera\tirc.libera.chat\tconnected\noftc\tOFTC\tirc.oftc.net\tconnected\n";
+    Task<string> tree2Task = spawn IrcUiTreeRaw(treeNets2, treeIndexes);
+    string tree2 = tree2Task.take();
+    Task<string> tsnet = spawn IrcUiTreeRowRaw(tree2, 3, 0);
+    Task<string> tslabel = spawn IrcUiTreeRowRaw(tree2, 3, 2);
+    print("treestatus=<", tsnet.take(), "|", tslabel.take(), ">\n");
+    tree.dispose();
+    treeShown.dispose();
+    tree2.dispose();
+    treeIndexes.dispose();
+    treeSep.dispose();
+
     text.dispose();
     print("HOST LOGIC DONE\n");
 }

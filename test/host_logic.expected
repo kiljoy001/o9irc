@@ -109,4 +109,18 @@ hitorder=1
 hitlastpos=1
 otherlayoutpos=1
 otherhitstart=1
+tree=<net:default|Default (connected)
+default/channels/2361|#alpha
+default/users/626f62|bob
+net:libera|Libera (disconnected)
+libera/channels/2362|#beta
+net:oftc|OFTC (connected)
+>
+treerow0=<default||Default (connected)>
+treerow1=<default|channels/2361|#alpha>
+treerow2=<default|users/626f62|bob>
+treeroot=<libera||Libera (disconnected)>
+treeconv=<libera|channels/2362|#beta>
+treeempty=<oftc||OFTC (connected)>
+treestatus=<libera|Libera (connected)>
 HOST LOGIC DONE

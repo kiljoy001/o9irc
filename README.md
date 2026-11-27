@@ -106,11 +106,16 @@ its input line, or use the same slash commands as the terminal client
 (`/join`, `/part`, `/msg`, `/notice`, `/me`, `/topic`, `/mode`, `/kick`,
 `/whois`, `/away`, `/invite`, `/nick`, and `/quit`). Press Esc to close the
 GUI. `events` remains a bounded snapshot of raw IRC lines. The GUI has a
-classic mIRC-like tree, switchbar, conversation, and nick list. Click Status,
-a channel, or a person in the tree to switch views. A plain message goes to
-the selected channel or person. Click the Menu label or press mouse button 3
-to open a native Rio menu. Its Join, Nick, and Message options fill the command
-line; clicking a nick also starts a private message.
+per-network tree, switchbar, conversation, and nick list. Each network is a
+root row showing its display name and status; its channels and `@nick` queries
+are indented below. Click a root to show that network's status view, or a
+conversation to switch network and conversation. A plain message goes to the
+selected channel or person. Click the Menu label or press mouse button 3 to
+open a native Rio menu. Its Join, Nick, and Message options fill the command
+line; clicking a nick also starts a private message. The **network...** submenu
+offers Add, Edit, Connect, Disconnect, Remove, Next network, and Cancel; Add
+opens an empty setup form and Edit prefills from the selected network's
+profile. Status, channel, and query scroll positions are kept per network.
 Drag over chat text with mouse button 1 to select it. Mouse button 2 copies the
 selection to Rio's `/dev/snarf`; the native menu also has Copy selection.
 Use the mouse wheel, PgUp/PgDn, or Home/End over the conversation to read older
@@ -153,8 +158,9 @@ the old flat `$home/lib/o9irc/connection` and history files into
 retried on the next start. Added networks remember
 whether to reconnect in `autoconnect`; the default network never auto-connects
 from that file, so the idle launcher and command-line behaviour stay unchanged.
-In the GUI, the native menu's **network...** entry offers next, add, remove,
-connect, and disconnect; the status line shows the active network name.
+In the GUI, the native menu's **network...** entry offers add, edit, connect,
+disconnect, remove, next network, and cancel; the status line shows the active
+network name.
 
 The number of channels and private
 conversations defaults to 256 and can be set with
