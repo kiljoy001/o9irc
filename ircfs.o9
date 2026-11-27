@@ -1358,10 +1358,15 @@ class IrcNetwork {
 
     internal method void connectionFailed(string message) {
         closeSocket();
+        string text = cat("o9irc: connection failed: ", message);
+        appendStatus(text);
+        text.dispose();
         if(shuttingDown) {
+            writeLastError(message);
             writeStatus("closed");
             publishNextAttempt(0);
         } else if(!wantConnected) {
+            writeLastError(message);
             writeStatus("disconnected");
             publishNextAttempt(0);
         } else {

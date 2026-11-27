@@ -278,13 +278,25 @@ def main():
                     raise RuntimeError(f"profile did not save without connecting: {profile_view!r} {idle!r}")
                 if tls_mode:
                     rejected = guest.run(f"/tmp/profile_probe {guest.app('probe')} {root}/input {guest.files}/badcmd", 30)
-                    bad_status = guest.run(f"cat {root}/statuslog", 30)
+                    bad_status = ""
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        bad_status = guest.run(f"cat {root}/statuslog", 30)
+                        if "TLS trusted-keys file is missing" in bad_status:
+                            break
+                        time.sleep(0.2)
                     if ("o9irc-profile-write: " not in rejected or
                             "TLS trusted-keys file is missing" not in bad_status or
                             accepted.is_set()):
                         raise RuntimeError(f"TLS missing-key policy failed: {rejected!r} {bad_status!r}")
                     mismatch = guest.run(f"/tmp/profile_probe {guest.app('probe')} {root}/input {guest.files}/mismatchcmd", 30)
-                    mismatch_status = guest.run(f"cat {root}/statuslog", 30)
+                    mismatch_status = ""
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        mismatch_status = guest.run(f"cat {root}/statuslog", 30)
+                        if "TLS certificate does not match trusted keys" in mismatch_status:
+                            break
+                        time.sleep(0.2)
                     if ("o9irc-profile-write: " not in mismatch or
                             "TLS certificate does not match trusted keys" not in mismatch_status or
                             not mismatch_seen.wait(5) or accepted.is_set()):
