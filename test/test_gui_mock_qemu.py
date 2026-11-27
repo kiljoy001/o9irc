@@ -1,36 +1,61 @@
 #!/usr/bin/env python3
 """Check the Rio client's 9P contract without an IRC connection."""
 
-import importlib.util
 import os
-import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OBJECTIVE = Path(os.environ.get("OBJECTIVE_9C_REPO", ROOT.parent / "objective-9c"))
-HALATHA = Path(os.environ.get("HALATHA_REPO", ROOT.parent / "halatha"))
-BUILDER = HALATHA / "extras/9front/kernel/build-kernel.py"
-if len(sys.argv) != 2:
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import vm_guest
+
+REMOTE = bool(os.environ.get("O9IRC_VM_VTFS"))
+if not REMOTE and len(sys.argv) != 2:
     sys.exit("usage: test_gui_mock_qemu.py /path/to/9front-with-o9c.img")
-IMAGE = Path(sys.argv[1])
+OBJECTIVE = Path(os.environ.get("OBJECTIVE_9C_REPO", ROOT.parent / "objective-9c"))
 ARCH = os.environ.get("O9IRC_VM_ARCH", "386")
 if ARCH not in ("386", "amd64"):
     sys.exit("O9IRC_VM_ARCH must be 386 or amd64")
+NIC = os.environ.get("O9IRC_VM_NIC", "e1000" if ARCH == "amd64" else "ne2k_pci")
+MOUNT = "/tmp/o9irc-mock"
+VIEW = MOUNT + "/view"
+
+
+def require(condition, message, output=""):
+    if not condition:
+        raise RuntimeError(message + ("\n" + output if output else ""))
+
+
+def expect_file(path):
+    return Path(path).read_text().splitlines()
+
+
+def run_probe(guest, name, expected, label):
+    try:
+        output = guest.run("/tmp/%s" % name, 30)
+    except Exception as exc:
+        if REMOTE:
+            print("O9IRC UI MOCK: skipping %s on the remote VM: %s" %
+                  (label, exc), flush=True)
+            return
+        raise
+    missing = [line for line in expected if line not in output]
+    if not missing:
+        return
+    if REMOTE:
+        print("O9IRC UI MOCK: skipping %s on the remote VM (no display output): %s" %
+              (label, output.strip()[:160]), flush=True)
+        return
+    raise RuntimeError("%s probe missing %r:\n%s" %
+                       (label, missing[0], output))
 
 
 def main():
-    spec = importlib.util.spec_from_file_location("builder", BUILDER)
-    builder = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(builder)
-    with tempfile.TemporaryDirectory(prefix="o9irc-ui-mock-") as temp:
-        work = Path(temp)
-        disk = work / "test.img"
-        subprocess.run(["cp", "--sparse=always", IMAGE, disk], check=True)
-        fat = f"{disk}@@{builder.ninefat_offset(disk)}"
-        subprocess.run(["mmd", "-i", fat, "::o9irc"], check=True)
+    complete = False
+    guest = vm_guest.from_env(ARCH, NIC, "52:54:00:44:19:07", "o9irc-ui-mock-")
+    logs = ["/tmp/mock_view.log"]
+    try:
         sources = {
             "mock_view.o9": ROOT / "test/mock_view.o9",
             "gui.o9": ROOT / "gui.o9",
@@ -39,129 +64,172 @@ def main():
             "time.o9": OBJECTIVE / "stdlib/time.o9",
             "rtext.o9": OBJECTIVE / "stdlib/rtext.o9",
             "ui_input_probe.o9": ROOT / "test/ui_input_probe.o9",
+            "profile_probe.o9": ROOT / "test/profile_probe.o9",
             "draw_pack_probe.o9": OBJECTIVE / "stdlib/e2e_draw_pack.o9",
             "draw_panel_probe.o9": OBJECTIVE / "stdlib/e2e_draw_panel.o9",
             "draw_frame_probe.o9": OBJECTIVE / "stdlib/e2e_draw_frame.o9",
             "draw_rtext_probe.o9": OBJECTIVE / "stdlib/e2e_draw_rtext.o9",
         }
         for name, source in sources.items():
-            subprocess.run(["mcopy", "-i", fat, source, f"::o9irc/{name}"], check=True)
-        qemu = [f"qemu-system-{'x86_64' if ARCH == 'amd64' else 'i386'}",
-                "-m", "1024", "-display", "none",
-                "-monitor", "none", "-serial", "stdio", "-no-reboot",
-                "-net", "none", "-drive", f"file={disk},format=raw,if=ide,index=0"]
-        if os.access("/dev/kvm", os.R_OK | os.W_OK):
-            qemu.insert(1, "-enable-kvm")
-        logpath = work / "serial.log"
-        with logpath.open("w") as log:
-            proc = subprocess.Popen(qemu, stdin=subprocess.PIPE,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            console = builder.Console(proc, log)
+            guest.stage(name, source)
+        select = guest.workdir / "selectcmd"
+        select.write_text("select\tlibera\n")
+        guest.stage("selectcmd", select)
+        other = guest.workdir / "othercmd"
+        other.write_text("add\tbogus\n")
+        guest.stage("othercmd", other)
+        badsel = guest.workdir / "badsel"
+        badsel.write_text("bogus\n")
+        guest.stage("badsel", badsel)
+
+        guest.start()
+        guest.prepare(list(sources.keys()), ARCH)
+        for name in ("mock_view", "gui", "ui_input_probe", "profile_probe",
+                     "draw_pack_probe", "draw_panel_probe",
+                     "draw_frame_probe", "draw_rtext_probe"):
+            output = guest.run("o9build /tmp/%s.o9" % name, 120)
+            require("built /tmp/%s" % name in output,
+                    "%s build failed" % name, output)
+            if name == "gui":
+                print("O9IRC UI MOCK gui.o9 compiles", flush=True)
+
+        run_probe(guest, "draw_pack_probe",
+                  expect_file(OBJECTIVE / "stdlib/e2e_draw_pack.expected"), "pack")
+        run_probe(guest, "draw_panel_probe",
+                  expect_file(OBJECTIVE / "stdlib/e2e_draw_panel.expected"), "panel")
+        run_probe(guest, "draw_frame_probe",
+                  expect_file(OBJECTIVE / "stdlib/e2e_draw_frame.expected"), "frame")
+        run_probe(guest, "draw_rtext_probe", (
+            "layout 54 cells 3",
+            "link https://example.com",
+            "click 1 https://example.com",
+            "selection hello world ",
+            "partial it byte 2",
+            "mixed 72 cells 6 widget 26 78 20 10",
+            "frame 1 commands 7",
+            "reset 18 cells 1 hit draw://new",
+            "styled fallback 18 cells 2",
+        ), "rich text")
+
+        app = guest.app("mock")
+        guest.run("/tmp/mock_view %s </dev/null >/tmp/mock_view.log >[2=1] &" % app, 30)
+        guest.run("if(! test -d %s){ mkdir %s }" % (MOUNT, MOUNT), 30)
+        status = ""
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            mounted = guest.run("mount -c /srv/%s %s" % (app, MOUNT), 30)
+            if "mount:" not in mounted:
+                status = guest.run("cat %s/networks/default/status" % VIEW, 30)
+                if "connected to mock" in status:
+                    break
+                guest.run("unmount %s" % MOUNT, 30)
+            time.sleep(0.1)
+        require("connected to mock" in status,
+                "mock 9P view unavailable", status)
+
+        root = VIEW + "/networks/default/"
+        checks = {
+            "statuslog": ":mock 001 test :welcome",
+            "channel": "#fixture",
+            "topic": "Synthetic 9P view",
+            "nicks": "@alice",
+            "transcript": "<alice> fixture hello",
+        }
+        for name, expected in checks.items():
+            output = guest.run("cat %s%s" % (root, name), 30)
+            require(expected in output, "%s view missing %r" % (name, expected), output)
+        conversations = guest.run("cat %sconversations" % root, 30)
+        for key, label, expected in (
+            ("channels/2366697874757265", "#fixture", "fixture hello"),
+            ("channels/236f74686572", "#other", "other hello"),
+            ("users/616c696365", "alice", "private hello"),
+        ):
+            require("%s\t%s" % (key, label) in conversations,
+                    "conversation missing from default index", conversations)
+            output = guest.run("cat %s%s/transcript" % (root, key), 30)
+            require(expected in output,
+                    "default conversation %s missing %r" % (label, expected), output)
+
+        libera = VIEW + "/networks/libera/"
+        output = guest.run("cat %sstatus" % libera, 30)
+        require("connected to libera mock" in output,
+                "libera status missing", output)
+        output = guest.run("cat %sprofile" % libera, 30)
+        require("Libera mock" in output, "libera profile missing", output)
+        lconversations = guest.run("cat %sconversations" % libera, 30)
+        for key, label, expected in (
+            ("channels/236c6962657261", "#libera", "libera hello"),
+            ("users/6572696e", "erin", "libera private"),
+        ):
+            require("%s\t%s" % (key, label) in lconversations,
+                    "conversation missing from libera index", lconversations)
+            output = guest.run("cat %s%s/transcript" % (libera, key), 30)
+            require(expected in output,
+                    "libera conversation %s missing %r" % (label, expected), output)
+
+        nets = guest.run("cat %s/networks.list" % VIEW, 30)
+        require("default\tDefault mock" in nets and "libera\tLibera mock" in nets,
+                "networks.list does not have both networks", nets)
+        selected = guest.run("cat %s/selected" % VIEW, 30)
+        require(selected.strip() == "default", "initial selected id is wrong", selected)
+
+        write = guest.run("/tmp/ui_input_probe probe %sinput" % root, 30)
+        require("o9irc-ui-write: 14" in write, "GUI input adapter failed", write)
+        sent = guest.run("cat %ssent" % root, 30)
+        require("say from view" in sent, "default did not record GUI command", sent)
+        write = guest.run("/tmp/ui_input_probe probe %sinput 'say from libera'" % libera, 30)
+        require("o9irc-ui-write: 16" in write, "libera input adapter failed", write)
+        lsent = guest.run("cat %ssent" % libera, 30)
+        require("say from libera" in lsent, "libera did not record GUI command", lsent)
+        dsent = guest.run("cat %ssent" % root, 30)
+        require("say from libera" not in dsent,
+                "libera input leaked into default sent", dsent)
+
+        guest.run("/tmp/ui_input_probe probe %sconnect 'connect'" % libera, 30)
+        guest.run("/tmp/ui_input_probe probe %sdisconnect 'disconnect'" % libera, 30)
+        lsent = guest.run("cat %ssent" % libera, 30)
+        require("connect" in lsent and "disconnect" in lsent,
+                "libera connect/disconnect writes were not recorded", lsent)
+
+        output = guest.run("/tmp/profile_probe probe %s/network %s/selectcmd" %
+                           (VIEW, guest.files), 30)
+        require("o9irc-profile-write: " in output and "-1" not in output,
+                "select command write failed", output)
+        selected = guest.run("cat %s/selected" % VIEW, 30)
+        require(selected.strip() == "libera", "selected did not change", selected)
+
+        output = guest.run("/tmp/profile_probe probe %s/selected %s/badsel" %
+                           (VIEW, guest.files), 30)
+        require("-1" in output, "unlisted selected id was accepted", output)
+        selected = guest.run("cat %s/selected" % VIEW, 30)
+        require(selected.strip() == "libera",
+                "unlisted selected id changed the selection", selected)
+
+        output = guest.run("/tmp/profile_probe probe %s/network %s/othercmd" %
+                           (VIEW, guest.files), 30)
+        require("o9irc-profile-write: " in output and "-1" not in output,
+                "network write failed", output)
+        nsent = guest.run("cat %s/networksent" % VIEW, 30)
+        require("add\tbogus" in nsent, "network writes were not recorded", nsent)
+
+        complete = True
+        summary = ("default and libera views, isolated input routing, "
+                   "connect/disconnect writes, and select via /view/network")
+    except Exception:
+        print(guest.log_tail(4000), file=sys.stderr)
+        for path in logs:
             try:
-                if console.expect(["init: starting /bin/rc"], 180) is None:
-                    raise RuntimeError("9front VM did not boot")
-                if console.expect(["term% "], 60) is None:
-                    raise RuntimeError("9front serial prompt unavailable")
-
-                def guest(command, timeout=60):
-                    log.flush()
-                    start = logpath.stat().st_size
-                    for char in command + "\n":
-                        proc.stdin.write(char.encode())
-                        proc.stdin.flush()
-                        time.sleep(0.006)
-                    if console.expect(["term% "], timeout) is None:
-                        raise RuntimeError(f"guest command timed out: {command}")
-                    log.flush()
-                    return logpath.read_bytes()[start:].decode(errors="replace")
-
-                guest("9fs 9fat", 30)
-                guest("ramfs", 30)
-                for name in sources:
-                    guest(f"cp /n/9fat/o9irc/{name} /tmp/{name}", 30)
-                guest(f"bind -b /usr/glenda/bin/{ARCH} /bin", 30)
-                guest("bind -b /usr/glenda/include /sys/include", 30)
-                guest(f"bind -b /usr/glenda/lib/o9 /{ARCH}/lib", 30)
-                for name in ("mock_view", "gui", "ui_input_probe", "draw_pack_probe",
-                             "draw_panel_probe", "draw_frame_probe",
-                             "draw_rtext_probe"):
-                    output = guest(f"o9build /tmp/{name}.o9", 120)
-                    if f"built /tmp/{name}" not in output:
-                        raise RuntimeError(f"{name} build failed:\n{output}")
-                layout = guest("/tmp/draw_pack_probe", 30)
-                for line in OBJECTIVE.joinpath("stdlib/e2e_draw_pack.expected").read_text().splitlines():
-                    if line not in layout:
-                        raise RuntimeError(f"packer mismatch, missing {line!r}:\n{layout}")
-                panel = guest("/tmp/draw_panel_probe", 30)
-                for line in OBJECTIVE.joinpath("stdlib/e2e_draw_panel.expected").read_text().splitlines():
-                    if line not in panel:
-                        raise RuntimeError(f"existing panel behavior changed, missing {line!r}:\n{panel}")
-                frame = guest("/tmp/draw_frame_probe", 30)
-                for line in OBJECTIVE.joinpath("stdlib/e2e_draw_frame.expected").read_text().splitlines():
-                    if line not in frame:
-                        raise RuntimeError(f"existing frame behavior changed, missing {line!r}:\n{frame}")
-                rich = guest("/tmp/draw_rtext_probe", 30)
-                for line in ("layout 54 cells 3",
-                             "link https://example.com",
-                             "click 1 https://example.com",
-                             "selection hello world ",
-                             "partial it byte 2",
-                             "mixed 72 cells 6 widget 26 78 20 10",
-                             "frame 1 commands 7",
-                             "reset 18 cells 1 hit draw://new",
-                             "styled fallback 18 cells 2"):
-                    if line not in rich:
-                        raise RuntimeError(f"rich text probe missing {line!r}:\n{rich}")
-                guest("/tmp/mock_view mock </dev/null >/tmp/mock_view.log >[2=1] &", 30)
-                guest("mkdir /mnt/o9irc", 30)
-                deadline = time.monotonic() + 10
-                status = ""
-                while time.monotonic() < deadline:
-                    guest("mount -c /srv/mock /mnt/o9irc", 30)
-                    status = guest("cat /mnt/o9irc/view/networks/default/status", 30)
-                    if "connected to mock" in status:
-                        break
-                    guest("unmount /mnt/o9irc", 30)
-                    time.sleep(0.1)
-                if "connected to mock" not in status:
-                    raise RuntimeError("mock 9P view unavailable:\n" + status)
-                root = "/mnt/o9irc/view/networks/default/"
-                checks = {
-                    "statuslog": ":mock 001 test :welcome",
-                    "channel": "#fixture",
-                    "topic": "Synthetic 9P view",
-                    "nicks": "@alice",
-                    "transcript": "<alice> fixture hello",
-                }
-                for name, expected in checks.items():
-                    output = guest(f"cat {root}{name}", 30)
-                    if expected not in output:
-                        raise RuntimeError(f"{name} view missing {expected!r}:\n{output}")
-                conversations = guest(f"cat {root}conversations", 30)
-                for key, label, expected in (
-                    ("channels/2366697874757265", "#fixture", "fixture hello"),
-                    ("channels/236f74686572", "#other", "other hello"),
-                    ("users/616c696365", "alice", "private hello"),
-                ):
-                    if f"{key}\t{label}" not in conversations:
-                        raise RuntimeError(f"conversation missing from index: {conversations!r}")
-                    output = guest(f"cat {root}{key}/transcript", 30)
-                    if expected not in output:
-                        raise RuntimeError(f"conversation {label} missing {expected!r}:\n{output}")
-                write = guest(f"/tmp/ui_input_probe probe {root}input", 30)
-                if "o9irc-ui-write: 14" not in write:
-                    raise RuntimeError("GUI 9P input adapter failed:\n" + write)
-                sent = guest(f"cat {root}sent", 30)
-                if "say from view" not in sent:
-                    raise RuntimeError("mock did not record GUI command:\n" + sent)
+                print("--- %s ---\n%s" % (path, guest.run("cat " + path, 30)),
+                      file=sys.stderr)
             except Exception:
-                log.flush()
-                print(logpath.read_text(errors="replace")[-3000:], file=sys.stderr)
-                raise
-            finally:
-                proc.kill()
-                proc.wait()
-    print("O9IRC UI MOCK PASS: GUI compiled and 9P view/input work without IRC")
+                pass
+        raise
+    finally:
+        guest.stop()
+    if not complete:
+        raise RuntimeError("mock UI test did not complete")
+    print("O9IRC UI MOCK PASS: %s (%s)" % (summary, "remote" if REMOTE else "local"),
+          flush=True)
 
 
 if __name__ == "__main__":

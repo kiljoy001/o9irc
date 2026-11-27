@@ -1,4 +1,5 @@
 // Fixed 9P fixture for exercising the Rio client without an IRC connection.
+import "string.o9";
 import "process.o9";
 
 interface ViewController {
@@ -11,32 +12,56 @@ class MockNetwork {
     private FileTree files;
     private string sent;
 
-    method MockNetwork() {
+    method MockNetwork(string kind) {
         files = new FileTree();
-        files.text("status", "connected to mock\n", false);
-        files.text("events", ":mock 001 test :welcome\n", false);
-        files.text("statuslog", ":mock 001 test :welcome\n", false);
-        files.text("conversations", "channels/2366697874757265\t#fixture\nchannels/236f74686572\t#other\nusers/616c696365\talice\n", false);
-        files.dir("channels");
-        files.dir("users");
-        files.dir("channels/2366697874757265");
-        files.dir("channels/236f74686572");
-        files.dir("users/616c696365");
-        files.text("channels/2366697874757265/topic", "Synthetic 9P view\n", false);
-        files.text("channels/2366697874757265/nicks", "@alice\nbob\n", false);
-        files.text("channels/2366697874757265/transcript", "<alice> fixture hello\n", false);
-        files.text("channels/236f74686572/topic", "Other channel\n", false);
-        files.text("channels/236f74686572/nicks", "@carol\n", false);
-        files.text("channels/236f74686572/transcript", "<carol> other hello\n", false);
-        files.text("users/616c696365/topic", "Private conversation\n", false);
-        files.text("users/616c696365/nicks", "", false);
-        files.text("users/616c696365/transcript", "<alice> private hello\n", false);
-        files.text("channel", "#fixture\n", false);
-        files.text("topic", "Synthetic 9P view\n", false);
-        files.text("nicks", "@alice\nbob\n", false);
-        files.text("transcript", "<alice> fixture hello\n", false);
-        files.text("sent", "", false);
-        files.register("o9irc.mock.network");
+        if(cmp(kind, "libera") == 0) {
+            files.text("status", "connected to libera mock\n", false);
+            files.text("events", ":libera 001 erin :welcome\n", false);
+            files.text("statuslog", ":libera 001 erin :welcome\n", false);
+            files.text("conversations", "channels/236c6962657261\t#libera\nusers/6572696e\terin\n", false);
+            files.dir("channels");
+            files.dir("users");
+            files.dir("channels/236c6962657261");
+            files.dir("users/6572696e");
+            files.text("channels/236c6962657261/topic", "Libera channel\n", false);
+            files.text("channels/236c6962657261/nicks", "@dana\n", false);
+            files.text("channels/236c6962657261/transcript", "<dana> libera hello\n", false);
+            files.text("users/6572696e/topic", "Libera private\n", false);
+            files.text("users/6572696e/nicks", "", false);
+            files.text("users/6572696e/transcript", "<erin> libera private\n", false);
+            files.text("channel", "#libera\n", false);
+            files.text("topic", "Libera channel\n", false);
+            files.text("nicks", "@dana\n", false);
+            files.text("transcript", "<dana> libera hello\n", false);
+            files.text("profile", "libera.example\t6667\terin\t#libera\tLibera mock\ttcp\t\n", false);
+            files.text("sent", "", false);
+            files.register("o9irc.mock.network.libera");
+        } else {
+            files.text("status", "connected to mock\n", false);
+            files.text("events", ":mock 001 test :welcome\n", false);
+            files.text("statuslog", ":mock 001 test :welcome\n", false);
+            files.text("conversations", "channels/2366697874757265\t#fixture\nchannels/236f74686572\t#other\nusers/616c696365\talice\n", false);
+            files.dir("channels");
+            files.dir("users");
+            files.dir("channels/2366697874757265");
+            files.dir("channels/236f74686572");
+            files.dir("users/616c696365");
+            files.text("channels/2366697874757265/topic", "Synthetic 9P view\n", false);
+            files.text("channels/2366697874757265/nicks", "@alice\nbob\n", false);
+            files.text("channels/2366697874757265/transcript", "<alice> fixture hello\n", false);
+            files.text("channels/236f74686572/topic", "Other channel\n", false);
+            files.text("channels/236f74686572/nicks", "@carol\n", false);
+            files.text("channels/236f74686572/transcript", "<carol> other hello\n", false);
+            files.text("users/616c696365/topic", "Private conversation\n", false);
+            files.text("users/616c696365/nicks", "", false);
+            files.text("users/616c696365/transcript", "<alice> private hello\n", false);
+            files.text("channel", "#fixture\n", false);
+            files.text("topic", "Synthetic 9P view\n", false);
+            files.text("nicks", "@alice\nbob\n", false);
+            files.text("transcript", "<alice> fixture hello\n", false);
+            files.text("sent", "", false);
+            files.register("o9irc.mock.network");
+        }
         sent = "";
     }
 
@@ -49,49 +74,114 @@ class MockNetwork {
 
 class MockViews {
     ViewController;
-    private MockNetwork network;
+    private FileTree root;
+    private MockNetwork primary;
+    private MockNetwork libera;
+    private string selected;
+    private string networksent;
 
-    method MockViews(MockNetwork model) {
-        network = model;
-    }
-
-    internal method FileTree display(string id, string caller) {
-        FileTree root = new FileTree();
+    method MockViews(MockNetwork defaultNetwork, MockNetwork liberaNetwork) {
+        primary = defaultNetwork;
+        libera = liberaNetwork;
+        root = new FileTree();
         root.dir("networks");
         root.dir("networks/default");
         root.live("networks/default/input", true);
+        root.live("networks/default/connect", true);
+        root.live("networks/default/disconnect", true);
+        root.dir("networks/libera");
+        root.live("networks/libera/input", true);
+        root.live("networks/libera/connect", true);
+        root.live("networks/libera/disconnect", true);
+        root.live("network", true);
         root.live("networks.list", false);
         root.live("selected", true);
+        root.live("networksent", false);
         MountTable mounts = new MountTable();
         mounts.view("networks/default", "o9irc.mock.network", 1);
+        mounts.view("networks/libera", "o9irc.mock.network.libera", 1);
         root.apply(mounts);
         mounts.close();
+        selected = "default";
+        networksent = "";
+    }
+
+    internal method FileTree display(string id, string caller) {
         return root;
+    }
+
+    internal method bool knownId(string id) {
+        return cmp(id, "default") == 0 || cmp(id, "libera") == 0;
     }
 
     internal method string readText(string id, string path) {
         if(cmp(path, "networks.list") == 0) {
-            return "default\tDefault mock\tmock\tconnected\n";
+            return "default\tDefault mock\tmock\tconnected\nlibera\tLibera mock\tlibera.example\tconnected\n";
         }
         if(cmp(path, "selected") == 0) {
-            return "default\n";
+            return cat(selected, "\n");
+        }
+        if(cmp(path, "networksent") == 0) {
+            return cat(networksent, "");
         }
         return "";
     }
 
     internal method int64 writeText(string id, string path, int64 offset, string text, bool truncate) {
         if(offset != 0) { return -1; }
-        if(cmp(path, "selected") == 0) { return len(text); }
-        if(cmp(path, "networks/default/input") != 0) {
-            return -1;
+        // OTRUNC arrives as an empty write at offset zero.
+        if(truncate && len(text) == 0) { return 0; }
+        string input = text;
+        bool ownsInput = false;
+        Task<int64> endsNewline = spawn StringEndsWithRaw(input, "\n");
+        if(endsNewline.take() != 0) {
+            Task<string> trimmed = spawn StringSliceRaw(input, 0, len(input) - 1);
+            input = trimmed.take();
+            ownsInput = true;
         }
-        return network.command(text);
+        bool accepted = false;
+        if(cmp(path, "selected") == 0) {
+            if(knownId(input)) {
+                selected.dispose();
+                selected = cat(input, "");
+                accepted = true;
+            }
+        } else if(cmp(path, "network") == 0) {
+            Task<int64> selectPrefix = spawn StringStartsWithRaw(input, "select\t");
+            if(selectPrefix.take() != 0) {
+                Task<string> idField = spawn StringSliceRaw(input, 7, len(input) - 7);
+                string id = idField.take();
+                if(knownId(id)) {
+                    selected.dispose();
+                    selected = cat(id, "");
+                    accepted = true;
+                }
+                id.dispose();
+            } else {
+                string next = cat(networksent, text);
+                networksent.dispose();
+                networksent = next;
+                accepted = true;
+            }
+        } else if(cmp(path, "networks/default/input") == 0 ||
+                  cmp(path, "networks/default/connect") == 0 ||
+                  cmp(path, "networks/default/disconnect") == 0) {
+            accepted = primary.command(text) >= 0;
+        } else if(cmp(path, "networks/libera/input") == 0 ||
+                  cmp(path, "networks/libera/connect") == 0 ||
+                  cmp(path, "networks/libera/disconnect") == 0) {
+            accepted = libera.command(text) >= 0;
+        }
+        if(ownsInput) { input.dispose(); }
+        if(accepted) { return len(text); }
+        return -1;
     }
 }
 
 main {
-    MockNetwork network = new MockNetwork();
-    MockViews views = new MockViews(network);
+    MockNetwork network = new MockNetwork("default");
+    MockNetwork libera = new MockNetwork("libera");
+    MockViews views = new MockViews(network, libera);
     viewController(views);
     serve();
 }

@@ -205,9 +205,10 @@ O9IRC_STRESS_COUNT=200 python3 test/test_ircfs_qemu.py /path/to/9front-with-curr
 ### Tests on an existing VM
 
 `test/test_irc_qemu.py`, `test/test_ircfs_qemu.py`,
-`test/test_filetree_spike_qemu.py`, `test/test_networks_qemu.py`, and
-`test/test_migration_qemu.py` can run against an already-running 9front VM
-that serves vtfs. Set `O9IRC_VM_VTFS` to its host
+`test/test_filetree_spike_qemu.py`, `test/test_networks_qemu.py`,
+`test/test_migration_qemu.py`, and `test/test_gui_mock_qemu.py` can run
+against an already-running 9front VM that serves vtfs. Set `O9IRC_VM_VTFS` to
+its host
 and port, and `O9IRC_HOST_ADDR` to this host's address that the guest can
 dial. The fake IRC server binds there, and the guest fetches files from a
 short-lived HTTP server on it with `hget`, so `webfs` must run in the guest.
@@ -222,6 +223,7 @@ O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TO
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_filetree_spike_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_networks_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_migration_qemu.py
+O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_gui_mock_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/vm_guest.py cleanup
 ```
 
@@ -264,7 +266,9 @@ The IRC tests boot a temporary copy of the image, build the client inside
 9front, and talk to a small IRC server on the host. They leave the source
 image alone.
 The mock UI test uses no IRC server. It compiles the GUI, mounts a fixed 9P
-view, and checks that the GUI's input adapter writes commands to it.
+view with two networks (`default` and `libera`), and checks both networks'
+status, conversations, transcripts, isolated input routing, connect/disconnect
+writes, and selection. It runs locally or on an existing VM.
 The setup mode checks typing into the Rio form and confirms its
 Connect button writes the expected command. The mouse test uses a disposable graphical VM to check conversation switching,
 scrollback, text selection, and copying into `/dev/snarf`. It removes its disk
@@ -284,8 +288,11 @@ window -m gui gui /mnt/o9irc-mock
 cat /mnt/o9irc-mock/view/networks/default/sent
 ```
 
-The mock displays two channels and a private conversation, and records input writes in `sent`, so menu and
-keyboard behavior can be checked without opening an IRC connection.
+The mock displays two networks: `default` has two channels and a private
+conversation; `libera` has `#libera` and the `erin` query. Each network records
+its input writes in its own `sent` file, and the root view records network
+commands in `networksent`, so menu and keyboard behavior can be checked without
+opening an IRC connection.
 
 ## dev9p install
 
