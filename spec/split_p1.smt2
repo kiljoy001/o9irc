@@ -1,4 +1,4 @@
-; expect: unsat unsat unsat unsat unsat unsat sat sat sat
+; expect: unsat unsat unsat unsat unsat sat unsat sat sat sat
 ;
 ; P1 -- piece bounds and termination for IrcSplitRaw.
 ;
@@ -124,6 +124,20 @@
 (check-sat)
 (pop)
 
+; consecution hypotheses are satisfiable (without negating the conclusion).
+(push)
+(assert (> len 0))
+(assert (> max 0))
+(assert (inv1 len max at k takes))
+(assert (< at len))
+(assert (= take0 (ite (< (- len at) max) (- len at) max)))
+(assert (or (and (>= (+ at take0) len) (= take take0))
+            (and (< (+ at take0) len) (cutpost b at take0 cut take))))
+(assert (= at2 (+ at take)))
+(assert (= takes2 (store takes k take)))
+(check-sat)
+(pop)
+
 ; exit: at = len and every completed piece is in [1,maximum].
 (push)
 (assert (> len 0))
@@ -139,18 +153,25 @@
 (pop)
 
 ; ---------------------------------------------------------------------------
-; Non-vacuity: replace the clamp with take = maximum + 1.  The piece-bound
-; conclusion is then refuted (sat).
+; Non-vacuity: mutant with the if(cut > 0) guard removed, i.e. take = cut
+; unconditionally.  The cut loop can return cut = 0, so take = 0, at does not
+; advance, and the consecution conclusion is refuted (sat).
 ; ---------------------------------------------------------------------------
 (push)
-(assert (> len 1))
-(assert (> max 0))
-(assert (= at 0))
-(assert (= k 0))
+(assert (= len 2)) (assert (= max 1))
+(assert (= at 0)) (assert (= k 0))
+(assert (= take0 1)) (assert (= cut 0))
 (assert (inv1 len max at k takes))
 (assert (< at len))
-(assert (= take (+ max 1)))
-(assert (not (and (<= 1 take) (<= take max))))
+(assert (< (+ at take0) len))
+(assert (= (select b 1) #x80))
+(assert (cutinv b at take0 cut))          ; cut = 0: b[1] is a continuation
+(assert (not (and (> cut 0) (cont (select b (+ at cut))))))
+(assert (= take cut))                     ; mutant: no if(cut > 0), so take = 0
+(assert (= at2 (+ at take)))
+(assert (= takes2 (store takes k take)))
+(assert (not (and (inv1 len max at2 (+ k 1) takes2)
+                  (<= 1 take) (<= take max) (<= (+ at take) len))))
 (check-sat)
 (pop)
 

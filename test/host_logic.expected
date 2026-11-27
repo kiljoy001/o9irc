@@ -42,6 +42,7 @@ ef
 splitutf8=<aé
 bc
 >
+splitoverflow=35 pieces=10
 actiontext=<waves>
 plaintext=<>
 system=<[12:00] * alice joined

@@ -1,52 +1,55 @@
-; expect: sat sat unsat unsat sat sat sat
+; expect: sat sat unsat unsat sat sat sat unsat unsat unsat sat sat
 ;
-; P4 -- the buffer bound for IrcSplitRaw.
+; P4 -- IrcSplitRaw buffer bound, before and after the fix.
 ;
-; Models state.o9:613-651:
-;   state.o9:622      size = len + (len / maximum + 2);
-;   state.o9:623      buf = malloc(size + 1);
-;   state.o9:639-642  q advances by take + 1 for every piece;
-;   state.o9:645      out = o9_string_new((char*)buf, q - buf);
-; so written = q - buf = len + (number of pieces).  The allocation is size+1
-; = len + floor(len/maximum) + 3 bytes.
+; OLD CODE (state.o9:622 before this fix):
+;   size = len + (len / maximum + 2);  buf = malloc(size + 1);
+;   q advances by take + 1 per piece; out = o9_string_new(buf, q - buf).
+; So written = q - buf = len + (number of pieces), and the allocation was
+; size+1 = len + floor(len/maximum) + 3 bytes.
 ;
-; FINDING: the claimed bound written <= size+1 is FALSE.  Z3 finds
+; FINDING (kept as the OLD-code regression record, queries 1-7):
+; the old bound written <= size+1 was FALSE.  Z3 found
 ;   len = 25, maximum = 4
 ; with 10 pieces, so written = 25 + 10 = 35 > size+1 = 25 + 6 + 3 = 34.
-; One model (query 1) has bytes
+; A concrete model (query 1) has bytes
 ;   80 41 80 80 80 80 80 80 80 80 41 80
 ;   80 80 80 41 80 80 80 80 41 80 80 80 80
-; and piece lengths 1,4,4,1,4,1,4,1,4,1.  Query 2 fixes exactly this witness
-; and checks written = 35.
+; and piece lengths 1,4,4,1,4,1,4,1,4,1.  Query 2 fixes that witness and
+; checks written = 35 against OLD allocation only.
 ;
-; Why: when at+maximum < len, the cut loop scans back only while the byte at
-; at+cut is a continuation byte.  If it reaches cut=0, the fallback keeps
-; take = maximum.  A pattern with a short take=1 followed by a take=maximum
-; therefore costs 2 pieces per maximum+1 bytes, which is denser than
+; Why the old bound failed: when at+maximum < len, the cut loop scans back
+; only while the byte at at+cut is a continuation byte.  If it reaches cut=0,
+; the fallback keeps take = maximum.  A short take=1 followed by a
+; take=maximum therefore costs 2 pieces per maximum+1 bytes, denser than
 ; 1 piece per maximum bytes.  For a run of maximum-1 continuation bytes:
 ;     N N C^(maximum-1)  repeated
 ; gives takes 1, maximum, 1, maximum, ...
 ;
-; BOUNDED SEARCH for maximum >= 427 (the smallest sendFrames room: 510 -
-; len("PRIVMSG ") - 64 - len(" :") - 9 = 427).  We bounded the pattern family
-; to N N C^(maximum-1) repeated R times, R in [1,8], maximum fixed at 427.
-; The period lemma (query 3) proves that for every maximum >= 2, one full
-; period contributes takes 1 and maximum.  Query 4 is the last-period lemma:
-; at at+1 the remaining length is exactly maximum, so the guard at
-; state.o9:632 is false and the final take is maximum without a cut.  Both
-; lemmas are unbounded in maximum.  The arithmetic query (query 5) finds
-; R = 4: len = 4*428 = 1712, pieces = 8, size+1 = 1712 + 4 + 3 = 1719,
-; written = 1712 + 8 = 1720.  So a counterexample exists for maximum >= 427
-; too (only R was bounded).
-; The same phenomenon occurs with valid UTF-8: repeatedly writing the 4-byte
-; character F0 9F 98 80 and maximum=427 gives take=424 per piece, and a
-; bounded simulation over repetitions up to 199999 finds an overflow at
-; len=121692 (pieces=288, written=121980 > 121979).  That search is not in
-; this file; the N N C^(maximum-1) witness above is the machine-checked one.
+; OLD maximum >= 427 search (queries 3-5; sendFrames' smallest room is
+; 510 - len("PRIVMSG ") - 64 - len(" :") - 9 = 427).  The pattern family was
+; bounded to N N C^(maximum-1) repeated R times, R in [1,8], maximum fixed
+; at 427.  Query 3 proves each full period contributes takes 1 and maximum;
+; query 4 proves the last-period case; query 5 finds R = 4: len = 1712,
+; pieces = 8, old size+1 = 1719, written = 1720.  So the OLD code also
+; overflowed for maximum >= 427 (only R was bounded; the period lemmas are
+; unbounded in maximum).  The OLD valid-UTF-8 case (F0 9F 98 80 repeated,
+; maximum 427, len 121692, 288 pieces, written 121980 > 121979) was recorded
+; in the previous version of this file and is not re-run here.
 ;
-; Non-vacuity: query 6 is a deliberately broken accounting (two separators
-; per piece); it violates the bound even more strongly, so the bound depends
-; on exactly one '\n' per piece.
+; FIX (state.o9:624 after this fix):
+;   size = 2 * len;  buf = malloc(size + 1);
+; Each piece takes at least one byte (P1), so after k pieces are complete
+; k <= at <= len and written = q = at + k.  Hence
+;   written <= 2*len < 2*len + 1 = size + 1
+; for every len > 0 and maximum > 0.  No UTF-8 or maximum assumption is used.
+;
+; NEW-code proof (queries 8-12): p4inv is
+;   0 <= at <= len, 0 <= k, k <= at, q = at + k.
+; Initiation and consecution are unsat; exit proves q <= 2*len+1.  Query 11
+; is the non-vacuity check: the same p4inv does not imply the OLD bound
+; (sat with len=25, maximum=4, at=25, k=10, q=35).  Query 12 checks that the
+; new proof's hypotheses are satisfiable.
 ;
 (set-logic ALL)
 (set-option :timeout 50000)
@@ -55,7 +58,7 @@
 (declare-const b (Array Int (_ BitVec 8)))
 
 ; Exact cut loop for len=25, maximum=4, written as a finite expression.
-; The cut loop only runs when at+take0 < len (state.o9:632).
+; (OLD-code counterexample only.)
 (define-fun cutOf ((at Int) (t0 Int)) Int
   (let ((c1 (ite (and (> t0 0) (cont (select b (+ at t0)))) (- t0 1) t0)))
     (let ((c2 (ite (and (> c1 0) (cont (select b (+ at c1)))) (- c1 1) c1)))
@@ -110,12 +113,12 @@
        (= a25 25)))
 
 ; ---------------------------------------------------------------------------
-; Query 1: z3 finds a counterexample.  Bytes are restricted to N=0x41 and
-; C=0x80 so the model is readable.
+; OLD QUERY 1: z3 finds an old-allocation counterexample.  Bytes are
+; restricted to N=0x41 and C=0x80 so the model is readable.
 ; ---------------------------------------------------------------------------
 (push)
 (assert trace25)
-(assert (> q25 34))                       ; size+1 = 34
+(assert (> q25 34))                       ; old size+1 = 34
 (assert (forall ((i Int))
           (=> (and (<= 0 i) (< i 25))
               (or (= (select b i) #x41) (= (select b i) #x80)))))
@@ -123,7 +126,8 @@
 (pop)
 
 ; ---------------------------------------------------------------------------
-; Query 2: the concrete model from query 1, checked exactly.
+; OLD QUERY 2: the concrete model from query 1, checked exactly against the
+; old allocation arithmetic (written = 35, old size+1 = 34).
 ; ---------------------------------------------------------------------------
 (push)
 (assert trace25)
@@ -145,12 +149,9 @@
 (pop)
 
 ; ---------------------------------------------------------------------------
-; Query 3: period lemma for every maximum >= 2.  If one period is
-; N N C^(maximum-1), then at the period start the take is 1, and at the next
-; position the take is maximum.
-; ---------------------------------------------------------------------------
 ; Exact inner-loop result.  Its initiation/consecution/exit are discharged in
 ; split_p1.smt2 and split_p3.smt2 (same definition).
+; ---------------------------------------------------------------------------
 (define-fun cutpost ((b (Array Int (_ BitVec 8))) (at Int) (take0 Int)
                      (cut Int) (take Int)) Bool
   (or (and (= cut 0) (= take take0)
@@ -166,6 +167,12 @@
 (declare-const len Int)
 (declare-const maximum Int)
 (declare-const at Int)
+
+; ---------------------------------------------------------------------------
+; OLD QUERY 3: period lemma for every maximum >= 2.  If one period is
+; N N C^(maximum-1), then at the period start the take is 1, and at the next
+; position the take is maximum.  (OLD-code piece-count record.)
+; ---------------------------------------------------------------------------
 (define-fun periodOK () Bool
   (and (<= 0 at)
        (>= maximum 2)
@@ -184,9 +191,9 @@
 (pop)
 
 ; ---------------------------------------------------------------------------
-; Query 4: last-period lemma.  At the last period start the first take is 1;
-; after it the remaining length is exactly maximum, so state.o9:632's guard
-; at+take < len is false and the final take is maximum with no cut.
+; OLD QUERY 4: last-period lemma.  At the last period start the first take
+; is 1; after it the remaining length is exactly maximum, so state.o9:632's
+; guard at+take < len is false and the final take is maximum with no cut.
 ; ---------------------------------------------------------------------------
 (define-fun lastOK () Bool
   (and (<= 0 at)
@@ -205,8 +212,9 @@
 (pop)
 
 ; ---------------------------------------------------------------------------
-; Query 5: maximum = 427 (the smallest sendFrames room), R in [1,8] periods.
-; The period lemmas give 2R pieces and length R*(maximum+1).
+; OLD QUERY 5: maximum = 427, R in [1,8] periods.  The period lemmas give 2R
+; pieces and length R*(maximum+1).  This is an OLD-allocation counterexample:
+; written > len + floor(len/maximum) + 3.
 ; ---------------------------------------------------------------------------
 (declare-const R Int)
 (declare-const pieces Int)
@@ -222,8 +230,8 @@
 (pop)
 
 ; ---------------------------------------------------------------------------
-; Query 6 (non-vacuity): a deliberately broken accounting with two separators
-; per piece.  The same len=25, 10-piece witness writes 25+20=45 > 34.
+; OLD QUERY 6 (non-vacuity of the old accounting): two separators per piece.
+; The same len=25, 10-piece witness writes 25+20=45 > 34.
 ; ---------------------------------------------------------------------------
 (push)
 (assert (= len 25))
@@ -234,8 +242,8 @@
 (pop)
 
 ; ---------------------------------------------------------------------------
-; Query 7: hypotheses of the period lemma are satisfiable for maximum=427
-; with the N N C^(maximum-1) pattern at at=0, len=1712.
+; OLD QUERY 7: hypotheses of the old period lemma are satisfiable for
+; maximum=427 with the N N C^(maximum-1) pattern at at=0, len=1712.
 ; ---------------------------------------------------------------------------
 (push)
 (assert (= maximum 427))
@@ -247,5 +255,77 @@
               (= (select b j) #x80))))
 (assert (= (select b 428) #x41))
 (assert periodOK)
+(check-sat)
+(pop)
+
+; ===========================================================================
+; NEW CODE: size = 2 * len; buf = malloc(size + 1).  The proof below is
+; independent of the cut choice; it uses only the main loop step and P1's
+; guarantee that each piece has take >= 1.
+; ===========================================================================
+(define-fun p4inv ((len Int) (at Int) (q Int) (k Int)) Bool
+  (and (<= 0 at) (<= at len)
+       (<= 0 k)
+       (<= k at)
+       (= q (+ at k))))
+
+(declare-const at2 Int)
+(declare-const q Int)
+; q2 is already declared for the old trace above; reuse it for the new q'.
+(declare-const k Int)
+(declare-const k2 Int)
+(declare-const take0 Int)
+(declare-const cut Int)
+(declare-const take Int)
+
+; NEW QUERY 8: initiation.
+(push)
+(assert (> len 0)) (assert (> maximum 0))
+(assert (= at 0)) (assert (= q 0)) (assert (= k 0))
+(assert (not (p4inv len at q k)))
+(check-sat)
+(pop)
+
+; NEW QUERY 9: consecution.  The step is exactly state.o9:629-642, with take
+; taken from P1's cutpost (or the no-cut branch).
+(push)
+(assert (> len 0)) (assert (> maximum 0))
+(assert (p4inv len at q k))
+(assert (< at len))
+(assert (= take0 (ite (< (- len at) maximum) (- len at) maximum)))
+(assert (or (and (>= (+ at take0) len) (= take take0))
+            (and (< (+ at take0) len) (cutpost b at take0 cut take))))
+(assert (= at2 (+ at take)))
+(assert (= q2 (+ q take 1)))
+(assert (= k2 (+ k 1)))
+(assert (not (p4inv len at2 q2 k2)))
+(check-sat)
+(pop)
+
+; NEW QUERY 10: exit.  written = q (buf starts at offset 0), and the new
+; allocation is size+1 = 2*len+1.
+(push)
+(assert (> len 0)) (assert (> maximum 0))
+(assert (p4inv len at q k))
+(assert (>= at len))
+(assert (not (and (= at len) (<= q (+ (* 2 len) 1)))))
+(check-sat)
+(pop)
+
+; NEW QUERY 11: non-vacuity.  The same p4inv does not imply the OLD bound
+; len + floor(len/maximum) + 3; the old counterexample state refutes it.
+(push)
+(assert (= len 25)) (assert (= maximum 4))
+(assert (= at 25)) (assert (= k 10)) (assert (= q 35))
+(assert (p4inv len at q k))
+(assert (not (<= q (+ len (+ (div len maximum) 2) 1))))
+(check-sat)
+(pop)
+
+; NEW QUERY 12: hypotheses of the new proof are satisfiable.
+(push)
+(assert (> len 0)) (assert (> maximum 0))
+(assert (= at 0)) (assert (= q 0)) (assert (= k 0))
+(assert (p4inv len at q k))
 (check-sat)
 (pop)

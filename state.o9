@@ -609,7 +609,9 @@ function IrcModeMemberChangesRaw(string spec, string params) string {
 }
 
 // Split an outgoing message body on UTF-8 boundaries. Chunks are returned
-// separated by newlines. A continuation byte never starts a chunk.
+// separated by newlines. With maximum >= 4 and valid UTF-8 (no run of more
+// than three continuation bytes), no piece after the first starts with a
+// continuation byte; otherwise a piece may be cut inside a sequence.
 function IrcSplitRaw(string body, int64 maximum) string {
     string out;
     c {
@@ -619,7 +621,7 @@ function IrcSplitRaw(string body, int64 maximum) string {
         out = o9_string_from_c("");
         len = o9_string_len(body);
         if(len > 0 && maximum > 0){
-            size = len + (len / maximum + 2);
+            size = 2 * len; // each piece is at least one byte, plus its '\n'
             buf = malloc(size + 1);
             if(buf != nil){
                 p = (uchar*)o9_string_data(body);

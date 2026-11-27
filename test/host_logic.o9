@@ -36,6 +36,27 @@ function HostNoiseRaw() string {
     return out;
 }
 
+// The 25-byte z3 witness for the old IrcSplitRaw heap overflow.  'c' appends
+// a continuation byte (128); 'a' appends 'A' (65).
+function HostSplitWitnessRaw() string {
+    string out = "";
+    string pattern = "caccccccccaccccaccccacccc";
+    int64 i = 0;
+
+    while(i < len(pattern)) {
+        Task<int64> cTask = spawn IrcByteAtRaw(pattern, i);
+        int64 c = cTask.take();
+        byte v = 128;
+        if(c == 97) {
+            v = 65;
+        }
+        Task<string> appendTask = spawn BytesAppendRaw(out, v);
+        out = appendTask.take();
+        i = i + 1;
+    }
+    return out;
+}
+
 main {
     // Input adapter parsing.
     string index = "channels/23\t#a\nusers/61\talice\n";
@@ -120,6 +141,12 @@ main {
     print("split=<", split1.take(), ">\n");
     Task<string> split2 = spawn IrcSplitRaw("aébc", 3);
     print("splitutf8=<", split2.take(), ">\n");
+    Task<string> witnessTask = spawn HostSplitWitnessRaw();
+    string splitWitness = witnessTask.take();
+    Task<string> split3 = spawn IrcSplitRaw(splitWitness, 4);
+    string split3Text = split3.take();
+    Task<int64> split3Rows = spawn StringCountRaw(split3Text, "\n");
+    print("splitoverflow=", len(split3Text), " pieces=", split3Rows.take(), "\n");
     byte one = 1;
     Task<string> markerTask = spawn BytesAppendRaw("", one);
     string marker = markerTask.take();
