@@ -54,6 +54,49 @@ Some cfgs are deliberately expected violations: they are regression records
 of old code or non-vacuity mutants.  The corresponding fixed-code cfg is the
 one expected to pass.
 
+## Proof-evidence gate
+
+`test/check_proof_gate.py` requires retrieval evidence for each spec that
+differs from `spec/evidence/baseline.json`:
+
+```sh
+python3 test/check_proof_gate.py            # audit every spec, then replay
+python3 test/check_proof_gate.py --no-run   # evidence only
+python3 test/check_proof_gate.py --base HEAD~1
+```
+
+A spec whose blob hash matches the baseline passes unchanged.  Any other
+`spec/*.smt2`, `spec/*.tla`, or `spec/*.cfg` must be named in a record under
+`spec/evidence/`:
+
+```json
+{
+  "files": ["spec/Supervisor.tla"],
+  "queries": [
+    {"category": "proof_textbooks", "q": "weak fairness liveness property"},
+    {"category": "proof_textbooks", "q": "inductive invariant preservation"},
+    {"category": "z3_tla_docs", "q": "TLC INVARIANT configuration"}
+  ],
+  "hits": [
+    {"category": "z3_tla_docs", "title": "Specifying Systems: The TLA+ Language and Tools", "part": 578}
+  ],
+  "verified": ["spec/Supervisor.cfg"]
+}
+```
+
+The gate requires at least three distinct queries in `proof_textbooks` or
+`z3_tla_docs`, at least one hit with a book title and part number (or an
+explicit `{"none": "reason"}` when the corpus has no match), and a record
+that is not older than the spec it covers.  The optional `hashes` map pins
+each covered file to its blob hash; a mismatch is stale.  `verified` is an
+optional list of configs or files replayed for the record.  Under `--base`
+the audit is limited to specs changed against that revision; by default it
+audits every spec, so an edit older than the CI range still needs a record.
+Finally the gate runs `test/check_specs.py` and requires `all specs passed`.
+
+Write or update the record after the spec edit.  A record left from an
+earlier revision is stale and fails until it is updated.
+
 ## Message splitting
 
 `spec/split_p1.smt2`, `split_p2.smt2`, `split_p3.smt2`, `split_p4.smt2`

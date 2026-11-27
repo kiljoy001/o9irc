@@ -308,6 +308,23 @@ and `spec/*.cfg` with SANY and TLC (deadlock checking on), using the expect
 lines in each file. See [spec/README.md](spec/README.md) for the models,
 properties, assumptions, and findings.
 
+Spec changes also need retrieval evidence. `test/check_proof_gate.py` accepts
+every spec whose hash matches `spec/evidence/baseline.json` and requires a
+record under `spec/evidence/` for every new or edited `*.smt2`, `*.tla`, or
+`*.cfg`:
+
+```sh
+python3 test/check_proof_gate.py            # audit and replay
+python3 test/check_proof_gate.py --no-run   # evidence only
+```
+
+A record names the spec files, at least three distinct rag9p queries in
+`proof_textbooks` or `z3_tla_docs`, and at least one hit (book and part) or an
+explicit `{"none": "reason"}`. It must be added or updated with the spec
+change, then the gate runs `test/check_specs.py`. The gate uses no network
+access. Editing a grandfathered spec makes it need a record. See
+[spec/README.md](spec/README.md) for the record format.
+
 The IRC tests boot a temporary copy of the image, build the client inside
 9front, and talk to a small IRC server on the host. They leave the source
 image alone.
