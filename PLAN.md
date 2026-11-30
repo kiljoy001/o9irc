@@ -50,8 +50,8 @@ the phase headers.
 | 5 | Event IDs, timestamps, unread, search | P2 | 5-7 d | 1, 3, 4 |
 | 6 | GUI polish | P2 | 4-6 d | 1, 3, 5 |
 | 7 | DCC file transfer and chat | P3 | 5+ d | 3, 6 |
-| 8 | Hypercore-backed history | P3 (draft) | 6-8 d | 3, 5 |
-| 9 | SIP voice calls | P3 (draft) | 6-8 d | 2, proc-backed spawn |
+| 8 | Hypercore history and file offers | P3 (draft) | 8-10 d | 3, 5 |
+| 9 | SIP peer-to-peer voice | P3 (draft) | 8-10 d | 2, proc-backed spawn |
 
 Estimates are working days for one developer familiar with o9c and 9front, and
 include tests and documentation but not review latency. Phases 8 and 9 are
@@ -414,16 +414,17 @@ DCC is a separate project, not a checkbox:
 
 ---
 
-## Phase 8 - Hypercore-backed history (P3, draft)
+## Phase 8 - Hypercore history and file offers (P3, draft)
 
 **Status: draft, not approved.** This phase is derived from objective-9c
-0d80078 (`stdlib/hypercore.o9`, `stdlib/hyperdrive.o9`, and their e2e tests)
-and from `docs/HYPERCORE.md`. Nothing below exists in o9irc yet.
+0d80078 (`stdlib/hypercore.o9`, `stdlib/hyperdrive.o9`, `o9_hypercore_lang.c`,
+`o9_seedlib.c`, and their e2e tests) and from `docs/HYPERCORE.md`. Nothing
+below exists in o9irc yet.
 
 **Goal:** a network's transcript can be verified after the local snapshot is
-lost and can be fetched by key from another machine, without changing the 9P
-files that the terminal and GUI already read. Local zlib history stays the
-primary store; the feed is a write-behind copy and a backfill source.
+lost, and a user can offer a file or a directory to a peer over IRC signalling
+without DCC. Local zlib history stays the primary store; the feed is a
+write-behind copy, a backfill source, and the transport for file offers.
 
 ### What o9c 0d80078 provides
 
@@ -526,6 +527,96 @@ Trust the sources and their e2e expectations, not the prose.
   files report `disabled` and history behaves exactly as it does today. The
   feature is not on until the QEMU cost and the restart tests below are green.
 
+### File offers between users (replacing DCC)
+
+**Offer shape.** One offer is one published drive under
+`$home/lib/o9irc/files/<id>/` with `meta/`, `blob/`, and the source `.tab`
+manifest. This replaces phase 7's `DCC SEND`; `DCC CHAT` remains a separate
+socket feature. A file offer has one manifest entry; a directory offer has one
+entry per file. `hcpublish(srcdir, manifest, metadir, blobdir, "", "")` with
+empty seed arguments calls `mkseed`, which fills each seed with
+`randombytes` (`o9_hypercore_lang.c`), so every offer gets fresh metadata and
+blob keys. The capability is `hckey(metadir)` (64 hex) or
+`hccapability(metadir)` (128 hex) when the offer is encrypted with
+`hcpublishenc`. `Seed.serveDrive(metadir, blobdir, address)` announces the
+pair and `Seed.address()` returns the bound address; `Seed.close()` stops it.
+The source `.tab` drive chunks files at 32 KiB (`o9_hc_drive_add`); a
+published drive chunks the blob feed at 64 KiB (`o9_hc_drive_put`). Both APIs
+take a whole file as one O9 string, so the first version caps an offer at a
+size that fits memory, published paths must start with `/` and fit the
+600-byte buffer in `o9_hc_drive_put`, and the `.tab` path buffer is 1 KiB in
+`o9_hc_drive_add`. `hcdriveadd` refuses a duplicate path;
+`DriveWriter.put` appends a new metadata entry to the published drive and
+deduplicates by key with the highest sequence winning, which is how a
+directory offer adds or replaces one file without changing the drive key.
+
+**Signalling over IRC.** Use CTCP, the `\x01...\x01` PRIVMSG body, because the
+client already sends CTCP ACTION through the outbound pacer and `IrcSend`
+accepts a `0x01` byte while rejecting CR/LF and refusing a line over 510
+bytes. Incoming non-ACTION CTCP is deliberately kept out of the transcript
+today (`IrcActionTextRaw`), so the service needs a CTCP parser and a place to
+surface the request. A request and its reply can be:
+
+```text
+PRIVMSG <nick> :\001HYPER OFFER <id> <address> <capability> <name>\001
+NOTICE  <nick> :\001HYPER ACCEPT <id>\001
+NOTICE  <nick> :\001HYPER DECLINE <id>\001
+```
+
+A channel offer is the same request sent to `#channel`; the first accept
+wins. `name` is a short display name; the manifest path is the real one, so a
+long file name does not have to fit the CTCP frame. A 64-hex key plus an
+address, an id, and a short name fits one frame; a 128-hex encrypted
+capability still fits. Sending a capability to a channel gives it to every
+member and to the server, so a channel offer is public by definition.
+
+**Trust and identity.** An IRC nick is only what the server asserts; CTCP has
+no signature, so the server or a spoofer can substitute a different address
+and capability. The feed key proves that the bytes match that key, not who
+offered them. A matching capability is integrity, not identity. Consequences:
+
+- A fresh key per offer means one leaked key does not read another offer.
+- A private offer uses `hcpublishenc` and the `key || enckey` capability. The
+  capability still travels over IRC, so a plaintext server sees it; encryption
+  protects the blocks at rest and a peer that only has the drive key, not the
+  IRC path.
+- Accept and decline are local policy, and possession of the capability is
+  the only reader check. There is no per-path ACL. Closing the seed and
+  deleting the feed stops new readers; anyone who already has the key and a
+  copy keeps them, so there is no real revocation.
+- A signed offer, with a fingerprint compared out of band, is future work.
+  Until then the view shows the key fingerprint and the user compares it if
+  the file matters.
+
+**View.** `/view/files/<id>/` with `name`, `peer`, `direction`
+(`offer`/`download`), `state` (`offered`, `accepted`, `declined`, `seeding`,
+`downloading`, `done`, `error`, `canceled`), `size`, `bytes`, `progress`,
+`path` (local source or destination), `address`, `key` (the read capability),
+`fingerprint`, `lasterror`, and the write controls `accept`, `decline`,
+`cancel`.
+`/view/files.list` has one row per offer. The offerer writes
+`offer<TAB><nick or #channel><TAB><path>`; the receiver writes `accept` or
+`decline`. A pending offer appears before any bytes move. `decline` sends the
+CTCP reply and stops an offerer's seed; `cancel` closes the transfer.
+
+**Transfer.** The receiver calls `Remote.open(address, key)` (or
+`Swarm.open(key)` for a `serveDriveNet` offer), `Remote.stat` for size and
+`Remote.list` for a directory, then `Remote.range(path, off, 32768)` in a
+loop. `range` returns the requested bytes as hex, so a 32 KiB range becomes a
+64 KiB string; that keeps one chunk below the service string limits.
+`Remote.readAll` is simpler but holds the whole file and reports no progress.
+Each chunk is written under the chosen download directory using a sanitized
+relative path; absolute paths and `..` in the manifest are rejected because
+the o9c reader does not sanitize them. `cancel` closes the handle. o9c has no
+resume, so an interrupted transfer starts again from zero. `Seed.close()`
+stops new downloads; an active download ends when its handle closes.
+
+**Lifecycle.** On service start, offers in `offered`/`seeding` are re-served
+from their persisted feed directories, and downloads in progress become
+`error: interrupted` until `accept` runs again. Every seed, `Remote`/`Swarm`
+handle, and download task has one owner and one close, and all run through
+`spawn proc`.
+
 ### Open questions
 
 - Whether the blob blocks should carry the zlib snapshot instead of plain
@@ -533,6 +624,13 @@ Trust the sources and their e2e expectations, not the prose.
   the transcript file contains.
 - Whether one feed per network is enough, or a busy network needs one feed
   per year so a version stays a useful size.
+- Whether a directory offer is one drive with one entry per file or one drive
+  per file. One drive is cheaper and keeps one capability, but the key is
+  all-or-nothing for the whole directory.
+- Whether large files need a streaming C helper, or the first version accepts
+  the memory cost and caps an offer at a tested size.
+- Whether a signed offer, with a fingerprint in the CTCP body, is worth the
+  key management before any file service ships.
 - Whether the GUI needs a "copy key" action and a backfill form, or whether
   phase 8 stays terminal-only.
 - DHT announcement is out of scope until a seed can be named without leaking
@@ -552,24 +650,37 @@ Trust the sources and their e2e expectations, not the prose.
   continues from the recorded version.
 - Failure: corrupt a feed block and assert `historystatus` reports the error
   while `transcript` still serves the local snapshot.
-- Memory: the write-behind and backfill tasks pass `O9IRC_MEMORY_ONLY=1` and
-  `test/check_task_lifetime.py`.
+- File offer: one guest publishes a small drive, serves it on loopback, and a
+  second client opens it by the capability in the CTCP body, accepts, and
+  compares bytes and `progress`. Repeat with an encrypted capability, a wrong
+  key, a decline, and a cancel.
+- Path safety: a manifest entry with `..`, an absolute path, or a name that
+  escapes the download directory must be refused before any write.
+- Signalling: the fake IRC server relays the CTCP offer and reply; assert the
+  capability and address are not written to the transcript but are visible in
+  the file view, and that a channel offer is marked public.
+- Memory: the write-behind, offer, and download tasks pass
+  `O9IRC_MEMORY_ONLY=1` and `test/check_task_lifetime.py`.
 
 **Exit criteria:** a network's transcript can be rebuilt from its drive key
-on a second machine, a corrupted feed does not affect the live transcript, and
-turning `o9irchyper` off gives exactly today's files.
+on a second machine, a user can offer a file or directory to a peer and have
+the receiver verify and accept it without DCC, a corrupted feed does not
+affect the live transcript, and turning `o9irchyper` off gives exactly
+today's files.
 
 ---
 
-## Phase 9 - SIP voice calls (P3, draft)
+## Phase 9 - SIP peer-to-peer voice (P3, draft)
 
 **Status: draft, not approved.** Derived from objective-9c 0d80078
 (`stdlib/sip.o9`, `stdlib/sdp.o9`, `stdlib/rtp.o9`, `stdlib/g711.o9`,
-`stdlib/audio.o9`, and `stdlib/e2e_sip*.o9`).
+`stdlib/audio.o9`, and `stdlib/e2e_sip*.o9`) and 9front `audio(3)`.
 
-**Goal:** a one-to-one call is an actor and a 9P view, like a network, so the
-terminal and GUI share one implementation and a call cannot block the IRC
-service.
+**Goal:** two IRC users can call each other directly, with IRC carrying the
+introduction and SIP/RTP carrying the call, so neither a registrar nor a
+server-side media path is required. A call is an actor and a 9P view, like a
+network, so the terminal and GUI share one implementation and a call cannot
+block the IRC service.
 
 ### What o9c 0d80078 provides
 
@@ -593,8 +704,8 @@ service.
   calls in one service would collide; o9irc must supply unique values per
   call before using this class for more than one dialog.
 
-`stdlib/sdp.o9` builds offers/answers (audio media line, IP, port) and
-`stdlib/g711.o9` encodes/decodes µ-law samples. `stdlib/rtp.o9` builds and
+`stdlib/sdp.o9` builds an audio offer and parses an answer (audio media line,
+IP, port) and `stdlib/g711.o9` encodes/decodes µ-law samples. `stdlib/rtp.o9` builds and
 parses the 12-byte RTP header (version 2, payload type, marker, sequence,
 timestamp, SSRC) and leaves the payload opaque; it does not handle CSRCs,
 extensions, padding, or SRTP. `stdlib/audio.o9` is a PCM sink
@@ -624,15 +735,17 @@ but the transport does not encrypt it.
   tasks and closes every socket exactly once. Calls are separate from
   `IrcNetwork`; a network only maps a nickname or `/call` target to a URI.
 - **View.** `/view/calls/<id>/` with `status` (`idle`, `registering`,
-  `dialing`, `ringing`, `incall`, `closed`, `error`), `peer`, `code`,
-  `reason`, `lasterror`, `stats` (`sent`, `received`, `lost`), `mute`
-  (read/write), `volume`, and `hangup` (write). `/view/calls.list` lists the
-  live calls. The terminal gets `/call`, `/answer`, `/hangup`, and `/mute`,
-  all through the same files.
-- **Commands.** `call<TAB><uri>` registers if needed, then invites.
-  `answer<TAB><id>` and `hangup<TAB><id>` control an incoming dialog; the
-  first implementation may be outgoing-only, with incoming calls added when
-  the fake UAS exists.
+  `dialing`, `ringing`, `incall`, `closed`, `error`), `direction`
+  (`in`/`out`), `peer`, `uri`, `address`, `token`, `incoming`, `sink`,
+  `rtp`, `code`, `reason`, `lasterror`, `stats` (`sent`, `received`,
+  `lost`), `mute` (read/write), `volume`, and the write controls `answer`,
+  `decline`, and `hangup`. `/view/calls.list` lists the live calls. The
+  terminal gets `/call`, `/answer`, `/decline`, `/hangup`, and `/mute`, all
+  through the same files.
+- **Commands.** `call<TAB><nick>` sends the CTCP introduction and then a
+  direct INVITE to the peer; `call<TAB><uri>` keeps the registrar path and
+  registers first. `answer<TAB><id>` and `decline<TAB><id>` control an
+  incoming dialog, and `hangup<TAB><id>` ends an active one.
 - **Credential handling.** Registration credentials come from 9front
   factotum, following decision 4 for SASL; they are never written to the
   profile or a view file. A missing credential fails `registering` with a
@@ -653,27 +766,157 @@ but the transport does not encrypt it.
   members is a separate design (who mixes, where the audio is written, what
   happens when a member drops) and is not assumed here.
 
+### Peer-to-peer calls between IRC users
+
+**Introduction over IRC.** `/call <nick>` sends a CTCP request. IRC is only
+the introduction; the call itself is direct SIP and RTP:
+
+```text
+PRIVMSG <nick>   :\001CALL <id> <token> <caller-addr>\001
+NOTICE  <caller> :\001CALL ACCEPT <id> <token> <callee-addr>\001
+NOTICE  <caller> :\001CALL DECLINE <id>\001
+```
+
+`caller-addr` and `callee-addr` are SIP UDP addresses (`host!port` or
+`udp!host!port`, whichever the view normalises to). The token is a one-time
+value from `RandomEntropyBoundedRaw` (libc `truerand`), not
+`RandomNextRaw`; it expires after about a minute and is checked on the
+INVITE. It correlates the CTCP exchange and stops unsolicited INVITEs from
+being answered, but it is not an authenticator: the token travels in
+cleartext over IRC unless the link is TLS, and UDP SIP can be spoofed.
+
+**Direct SIP.** The caller opens `SipTransport` to the callee's address and
+calls `SipInvite.invite(t, <callee-host>, <caller-nick>, "", <token>,
+<offer>)`. No `REGISTER` is sent and no registrar is contacted; an empty
+password is fine unless the peer challenges. `makeInvite` currently uses the
+peer host (`srv`) in From, To, and the Request-URI, and the transport's local
+address in Contact, so a token as `dst` produces
+`sip:<token>@<callee-host>`. That works for a direct peer, but a future
+`SipInvite` should take the From and To domains separately and expose a
+header slot for the token. The callee matches the token, answers 100/180/200,
+and waits for ACK; BYE ends the call.
+
+**Incoming side: what o9c lacks.** `sip.o9` has no UAS class: it has
+`SipTransport` (active dial), `SipRegister`, and `SipInvite` only. The
+runtime does have a passive UDP path. `NetListener` uses `announce(2)` and
+`accept(2)` (`NetAnnounceRaw`, `NetAcceptRaw`), and ip(3) states that after an
+announce each datagram from a new remote address/port creates an incoming
+connection. A minimal answering class therefore needs:
+
+- a `NetListener` on `udp!*!5060` (or the address in the CTCP request), an
+  `acceptConn` per peer, and a read loop in `spawn proc`;
+- `SipMessage.parse` (exists) for INVITE, ACK, BYE, and CANCEL;
+- response construction: set `request = false`, `code`, `reason`, headers,
+  and `body`, then call `text()` (exists);
+- an SDP answer text builder: `SdpAnswer` only parses, and `SdpOffer.audio`
+  only builds an offer, so add `SdpAnswer.text()` or a shared builder;
+- the token check, an ACK/BYE state machine, and UDP retransmission and
+  timeout handling; `SipTransport.exchange` is a client send/receive loop, not
+  a transaction layer;
+- digest verification only if the peer requires authentication;
+  `SipDigest` parses challenges and builds authorizations but has no verifier.
+
+For tests, the fake UAS is a Python UDP socket: read the INVITE, send 100 and
+then 200 with an SDP answer, echo RTP, and answer BYE with 200. That covers
+the incoming side before the answering class exists.
+
+**Media and the local audio path.** RTP uses one UDP socket per call, G.711
+PCMU (payload type 0) in 20 ms frames of 160 samples. The caller opens a
+`NetConn.bind(local, remote)` after the 200 OK. The callee can do the same
+with the caller's SDP address, or accept the caller's RTP on an announced
+`NetListener` port and reply on the accepted connection, which uses the
+observed source address. `audio.o9` only writes PCM to a TCP sink
+(`AudioSink.openTcp`, 16-bit little-endian). A 9front `/dev/audio` sink needs
+to:
+
+- open `/dev/audio` for writing; audio(3) describes playback, not capture;
+- set `speed 8000` and a small `delay` through `/dev/volume`, because the
+  device defaults to 44.1 kHz stereo;
+- duplicate each mono sample into left and right, since `/dev/audio` is
+  stereo 16-bit little-endian, and write 640 bytes per 20 ms frame (320 bytes
+  of mono samples, doubled);
+- handle short writes and blocking output in `spawn proc` or an I/O proc, and
+  close the device on BYE or hangup.
+
+A microphone is a separate gap. `audio.o9` is a sink and audio(3)'s
+`/dev/audio` section documents playback, so the first call uses a generated
+tone or a file source, as `e2e_sip_call` does. A capture device and API must
+be chosen before a two-way conversation with a local microphone is possible.
+
+**NAT.** The o9c sources have no STUN, ICE, or TURN; all addresses come from
+the local stack. `SipTransport.host()` returns the local address of the UDP
+socket and `SdpOffer.audio` puts it in `o=` and `c=`. Therefore:
+
+- Same LAN: direct SIP and RTP work with the private addresses.
+- NATed caller, public callee: the INVITE reaches the callee. The reply only
+  works if the callee answers on the accepted UDP connection rather than
+  sending to the private Via address, and RTP caller to callee works; callee
+  to caller needs the accepted RTP connection (symmetric RTP), because the
+  offer advertises the private SDP address.
+- Both behind NAT: no, unless one side has a port forward or both are on a
+  VPN or overlay. There is no relay.
+- Hyper offers have two transports. A direct-TCP offer is dialable by a NATed
+  receiver when the seed is public; a NATed offerer needs its seed port
+  forwarded. `serveDriveNet` instead uses the DHT and the stdlib's
+  holepunch/UDX path, which may cross NAT but is not a guarantee, is not STUN
+  or ICE, and is out of scope for the first tests.
+
+`vm5` and the harness: local QEMU mode uses `-netdev user` with guest
+10.0.2.15 and host 10.0.2.2, so the guest can dial the host but the host
+cannot open a new connection to the guest without a forward. Remote/vtfs mode
+guarantees guest to `O9IRC_HOST_ADDR` HTTP and host to guest vtfs, not
+arbitrary inbound IP. P2P tests therefore put both endpoints in the guest on
+loopback (two services, different ports) and test only the outgoing leg
+against a host fake UAS. A passing vm5 run is not evidence that a call
+crosses a real NAT.
+
+**GUI.** The left tree gets a Calls root with one row per call (direction,
+peer, status) and the Files root from phase 8. The toolbar gains a Call menu
+(Call, Answer, Decline, Hangup, Mute) and the status strip shows the peer and
+call timer with sent/received counters. An incoming offer appears as
+`status=ringing`; `answer` starts the 200 OK and media, `decline` sends a
+final response, and neither starts RTP before the answer. Selection and
+scroll state stay local to the GUI; the call state stays in 9P.
+
 ### Tests
 
 - Host or QEMU offline test from `e2e_sip.o9`: parse/render, URI defaults,
   and digest output; run it without a network.
+- CTCP introduction: the fake IRC server relays `CALL`, `ACCEPT`, and
+  `DECLINE`; assert the token and address are not written to the transcript,
+  a wrong or expired token is refused, `decline` sends no INVITE, and no RTP
+  starts before `answer`.
 - QEMU with a fake SIP registrar and UAS written like the fake IRC server:
   answer 401 once, assert the second REGISTER/INVITE carries the digest,
-  ACK and BYE, and a SDP answer that points at a UDP echo socket.
+  ACK and BYE, and a SDP answer that points at a UDP echo socket. The direct
+  path uses the same UAS without a registrar.
+- Incoming: two services in the guest, or a fake UAS in the guest, send an
+  INVITE to the announced port; assert 100/180/200, ACK, BYE, and a token
+  mismatch gets a final error response. A host fake UAS cannot dial the guest
+  in local QEMU mode without a forward.
 - RTP check: sequence numbers and timestamps advance by one and 160 per
   20 ms frame, the echo payload decodes to the expected PCM length, and the
-  sink receives exactly the number of bytes the call sends.
+  sink receives exactly the number of bytes the call sends (640 bytes per
+  20 ms to a stereo `/dev/audio`, 320 bytes of mono samples).
+- Audio sink: a host unit checks the mono-to-stereo duplication and the
+  8 kHz speed/delay control lines; a QEMU run with an audio device checks
+  playback only, because the device is a sink.
 - Blocking test: a UAS that accepts UDP but never answers must leave the
   service responsive (`status` still readable) and must time out with
   `lasterror`; this is the same failure mode as the TLS handshake.
-- Teardown: hang up during dialing, during ringing, and during a call; no
+- Teardown: hang up during ringing, during dialing, and during a call; no
   socket or task survives, and the next call works.
+- NAT: two services in one guest on loopback complete a call. A second run
+  with one endpoint on the host covers the outgoing leg. The test does not
+  claim a call across two NATs, because o9c has no STUN, ICE, or TURN.
 - The live FreeSWITCH test stays opt-in (`O9IRC_TEST_SIP_LIVE=1`) and is not
   part of the default suite.
 
-**Exit criteria:** two o9irc instances can place a call to a SIP echo peer,
-the audio is audible through the configured sink, a stalled peer does not
-freeze the service, and hanging up cleans up every socket.
+**Exit criteria:** two o9irc instances introduce a call over CTCP, place it
+directly over SIP, answer it on the incoming side, and hear the audio through
+the configured sink (TCP PCM or 9front `/dev/audio`); a wrong token and a
+stalled peer fail without freezing the service, and the documented NAT limits
+match what the loopback and host tests actually prove.
 
 ---
 
