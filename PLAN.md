@@ -50,9 +50,13 @@ the phase headers.
 | 5 | Event IDs, timestamps, unread, search | P2 | 5-7 d | 1, 3, 4 |
 | 6 | GUI polish | P2 | 4-6 d | 1, 3, 5 |
 | 7 | DCC file transfer and chat | P3 | 5+ d | 3, 6 |
+| 8 | Hypercore-backed history | P3 (draft) | 6-8 d | 3, 5 |
+| 9 | SIP voice calls | P3 (draft) | 6-8 d | 2, proc-backed spawn |
 
 Estimates are working days for one developer familiar with o9c and 9front, and
-include tests and documentation but not review latency.
+include tests and documentation but not review latency. Phases 8 and 9 are
+design drafts taken from the o9c standard library; they are not approved and
+are not part of the current milestone.
 
 ### Status
 
@@ -84,6 +88,10 @@ history directory and profile, and exposes `networks.list`, `selected`, and a
 selected network and adds next/add/remove/connect/disconnect actions. Still
 open: true dynamic network ids, a network root per network in the left tree,
 two-server and migration tests, and the FileTree concurrency spike.
+
+Phases 8 and 9 are design drafts only. Nothing in the hyper or SIP sections is
+implemented in o9irc; those sections describe how the o9c 0d80078 `stdlib`
+already behaves and what o9irc would have to add around it.
 
 ---
 
@@ -403,6 +411,269 @@ DCC is a separate project, not a checkbox:
 - Expose transfers as 9P files (`transfers/<id>/name`, `size`, `progress`,
   `accept`, `cancel`) so the GUI and terminal can share the implementation.
 - Tests need a second fake peer; keep this out of the main IRC test loop.
+
+---
+
+## Phase 8 - Hypercore-backed history (P3, draft)
+
+**Status: draft, not approved.** This phase is derived from objective-9c
+0d80078 (`stdlib/hypercore.o9`, `stdlib/hyperdrive.o9`, and their e2e tests)
+and from `docs/HYPERCORE.md`. Nothing below exists in o9irc yet.
+
+**Goal:** a network's transcript can be verified after the local snapshot is
+lost and can be fetched by key from another machine, without changing the 9P
+files that the terminal and GUI already read. Local zlib history stays the
+primary store; the feed is a write-behind copy and a backfill source.
+
+### What o9c 0d80078 provides
+
+`Feed` in `stdlib/hypercore.o9` is a local append-only log with a real
+Hypercore-compatible tree:
+
+- leaf `BLAKE2b(0x00 || uint64le(len) || data)`, parent
+  `BLAKE2b(0x01 || uint64le(sizeA+sizeB) || hashA || hashB)`, and a bagged
+  root over the peaks.
+- An Ed25519 signed head over
+  `TREE_NS || treeHash || uint64le(length) || uint64le(fork)`; the key is the
+  public key and the discovery key is keyed `BLAKE2b("hypercore")`.
+- `create`, `createSeed`, `createManifest` (v1 multi-signer, key is the
+  manifest hash), `createEncrypted`, `open`, `append`, `get`, `getBlock`,
+  `length`, `blockCount`, `byteLength`, `blockLength`, `blockHash`, `key`,
+  `discoveryKey`, `root`, `signature`, `verify`, `truncate` (drops a suffix
+  and bumps the fork), `partialSignature`, `proof`, and `verifyProof`.
+- A feed directory is `key`, `secret` (0600), `data`, `blocks`, `tree`, and
+  `head.tab`; `head.tab` is Tabula text and the rest are binary internals.
+- `Stream.findBlockIndex` and `Stream.readRange` walk blocks linearly. They
+  are convenient for a block or a small range, not for a long transcript.
+
+`stdlib/hyperdrive.o9` adds the drive layer:
+
+- `Drive.add` writes a file into the feed and records it in a `.tab` manifest
+  (`path`, `size`, `mode`, `mtime`, `startBlock`, `blockCount`,
+  `contentHash`); `Drive.read` concatenates the range. `Archive`/`Entry`,
+  `LocalDrive`, and `DriveWriter` give metadata and append surfaces.
+- `Remote` reads a drive on another peer over TCP with Noise, protomux, and
+  the hypercore sync protocol; `openAt` pins a metadata-feed length.
+  `Swarm` does the same through the DHT and holepunching, with `refresh()` to
+  make an append visible and the same `read`/`list`/`stat`/`range` surface.
+  `Seed` serves a local feed (`serve`) or a published metadata/blob pair
+  (`serveDrive`, `serveDriveNet`), and `FeedRemote` reads raw blocks.
+- A published drive is two feeds (metadata and blobs). `openAt(version)` is a
+  read-only snapshot: entries added at or after that metadata length are not
+  visible and the blob feed is cut at the highest block those entries use.
+- An encrypted drive splits the capability: the drive key locates and
+  verifies the log, and the 32-byte encryption key decrypts blocks. The
+  capability is `key || enckey` (128 hex characters); a drive key alone, or a
+  wrong encryption key, cannot read the manifest.
+- `DriveController` serves the manifest as a read-only 9P tree. The view is
+  text, so binary file bodies are hex at that boundary.
+
+The e2e tests in `stdlib/` are the specification of that behavior:
+`e2e_drive_seed` (publish, serve, read through `Remote`), `e2e_drive_net` and
+`e2e_drive_write` (DHT, live append, refresh, old version), `e2e_drive_checkout`
+(version snapshots), `e2e_drive_enc` (capability split, ciphertext at rest),
+`e2e_drive_big`/`e2e_drive_paged`/`e2e_drive_cache` (multi-megabyte files,
+peer pool, block cache), `e2e_drive_conc` (two swarm connections at once),
+`e2e_drive_pool`, `e2e_drive_pub`/`e2e_drive_repub` (a republished generation
+keeps its key), `e2e_drive_idle` (keepalives), `e2e_drive_persist`
+(`o9hxcachedir`), `e2e_localdrive`, and `e2e_manifest_drive` (two-of-two
+multi-signer metadata and blob feeds, encrypted and not).
+
+Two caveats when reading the o9c docs: `docs/HYPERCORE.md` still says there is
+no wire protocol and that the fork is always 0, while the sources now contain
+`Remote`/`Swarm`/`Seed`, `hcpublish*`, `truncate`, and the v1 manifest code.
+Trust the sources and their e2e expectations, not the prose.
+
+### Design for o9irc
+
+- **Ownership.** One drive per network under
+  `$home/lib/o9irc/networks/<id>/hyper/`, not one global feed. This mirrors
+  the existing per-network history directory and keeps a removed network's
+  files intact.
+- **Manifest layout.** One `.tab` manifest per network with one entry per
+  conversation and month: `path=<conversation-key>/<yyyy-mm>.txt`,
+  `mtime=<server time of the last line>`, and `contentHash` from the feed.
+  The conversation key is the same casefolded hex key the view already uses,
+  so the manifest does not depend on display names.
+- **Write-behind.** The network actor already writes each transcript line to
+  the zlib snapshot. After a bounded batch (say 64 lines or 5 s), the same
+  lines are appended to the feed through `DriveWriter.put` on a `spawn proc`
+  task. A failed append never fails the IRC write; it updates
+  `historystatus` and is retried after the next batch.
+- **View additions.** Keep `transcript` and `historypath` unchanged. Add
+  read-only `historykey` (the drive key or capability), `historyversion` (the
+  metadata length last appended), and `historystatus` (`current`, `behind`,
+  `error: ...`, `disabled`). These are per network, not per conversation, so
+  a client can hand out one key.
+- **Backfill.** A new write-only `backfill` control accepts
+  `capability<TAB>path<TAB>from-version`. It opens `Swarm`/`Remote` by key,
+  reads the requested transcript range, and merges lines into the live
+  transcript only when the phase-5 `msgid` or the server timestamp is new.
+  A version checkout is read-only: it never changes the live transcript.
+- **Privacy.** The drive key is the read capability for the whole drive, so
+  hand it out per network and never per "private" path. Private networks use
+  `hcpublishenc` and only the `key || enckey` capability leaves the machine.
+  The signing `secret` stays mode 0600 in the feed directory and is never
+  written to the profile, `events`, or `statuslog`.
+- **No double-compression.** The feed stores plain transcript bytes, not the
+  zlib snapshot. The zlib file remains the local fast path; the feed is the
+  durable, verifiable copy.
+- **Blocking calls.** Every `hc*` drive call and every `hx*`/`Swarm`/`Seed`
+  call is a kernel operation. They run through `spawn proc`, one owner per
+  handle, one close per handle, and never on the service proc. This is the
+  same rule the TLS dial needs.
+- **Default off.** `o9irchyper` enables the write-behind; disabled, the view
+  files report `disabled` and history behaves exactly as it does today. The
+  feature is not on until the QEMU cost and the restart tests below are green.
+
+### Open questions
+
+- Whether the blob blocks should carry the zlib snapshot instead of plain
+  text, and whether that is worth losing byte-for-byte verification of what
+  the transcript file contains.
+- Whether one feed per network is enough, or a busy network needs one feed
+  per year so a version stays a useful size.
+- Whether the GUI needs a "copy key" action and a backfill form, or whether
+  phase 8 stays terminal-only.
+- DHT announcement is out of scope until a seed can be named without leaking
+  the machine's network identity; direct `Remote` and a local `Seed` are
+  enough for the first tests.
+
+### Tests
+
+- Manifest and feed unit test on the host: create a feed with a fixed seed,
+  append two transcripts, reopen, verify every block, and compare the
+  manifest with the view's `historyversion`.
+- QEMU: publish a drive, serve it on `127.0.0.1`, read it through `Swarm`,
+  and compare bytes with the on-disk transcript; repeat with an old
+  `openAt` version and an encrypted capability.
+- Restart: kill the service mid-batch, restart, and assert the transcript is
+  complete from the zlib file, `historykey` is unchanged, and the next append
+  continues from the recorded version.
+- Failure: corrupt a feed block and assert `historystatus` reports the error
+  while `transcript` still serves the local snapshot.
+- Memory: the write-behind and backfill tasks pass `O9IRC_MEMORY_ONLY=1` and
+  `test/check_task_lifetime.py`.
+
+**Exit criteria:** a network's transcript can be rebuilt from its drive key
+on a second machine, a corrupted feed does not affect the live transcript, and
+turning `o9irchyper` off gives exactly today's files.
+
+---
+
+## Phase 9 - SIP voice calls (P3, draft)
+
+**Status: draft, not approved.** Derived from objective-9c 0d80078
+(`stdlib/sip.o9`, `stdlib/sdp.o9`, `stdlib/rtp.o9`, `stdlib/g711.o9`,
+`stdlib/audio.o9`, and `stdlib/e2e_sip*.o9`).
+
+**Goal:** a one-to-one call is an actor and a 9P view, like a network, so the
+terminal and GUI share one implementation and a call cannot block the IRC
+service.
+
+### What o9c 0d80078 provides
+
+`stdlib/sip.o9` is the signalling half:
+
+- `SipURI` parses `sip:`/`sips:` with user, host, port, and parameters;
+  defaults are 5060 and 5061.
+- `SipMessage` parses and renders a start line, ordered headers (including
+  folded continuations), and a body. Header lookup is case-insensitive.
+- `SipDigest` parses a `WWW-Authenticate`/`Proxy-Authenticate` challenge and
+  builds a `Digest` authorization with MD5 and `qop=auth` only.
+- `SipTransport` is UDP only (`NetConn` with an address such as
+  `udp!host!5060`), retries a send up to four times when nothing comes back,
+  and skips provisional `1xx` replies in `exchange`.
+- `SipRegister` sends `REGISTER`, answers 401/407 with a digest retry, sets
+  `Expires`, and reports `code`, `reason`, and `errmsg`.
+- `SipInvite` sends `INVITE` with an SDP offer, ACKs the authentication
+  challenge, retries with digest, parses the SDP answer for remote IP and
+  port, sends the final ACK, and ends the dialog with `BYE`.
+- Call-ID, From tag, and branch values are derived from the process id. Two
+  calls in one service would collide; o9irc must supply unique values per
+  call before using this class for more than one dialog.
+
+`stdlib/sdp.o9` builds offers/answers (audio media line, IP, port) and
+`stdlib/g711.o9` encodes/decodes µ-law samples. `stdlib/rtp.o9` builds and
+parses the 12-byte RTP header (version 2, payload type, marker, sequence,
+timestamp, SSRC) and leaves the payload opaque; it does not handle CSRCs,
+extensions, padding, or SRTP. `stdlib/audio.o9` is a PCM sink
+(16-bit little-endian) over TCP; a local `/dev/audio` backend is noted as
+future work.
+
+The e2e tests split cleanly:
+
+- `e2e_sip.o9` is offline: message parse/render round trip, URI, and digest
+  vectors, with no network.
+- `e2e_sip_register.o9` and `e2e_sip_call.o9` are live interop tests against
+  a FreeSWITCH peer from `/tmp/sip.conf` (server, user, password, optional PCM
+  sink). The call test sends a 440 Hz square wave as 160-byte G.711 frames,
+  one every 20 ms, to extension 9196 (echo), reads the echoed payloads in a
+  detached task, decodes them to s16le, and writes them to the sink before
+  BYE. Both are manual tests, not part of the default gate.
+
+Limits visible in the sources: UDP transport only (no SIP over TCP or TLS),
+no CANCEL, PRACK, re-INVITE, or forking, one dialog per object, no SRTP, no
+jitter buffer or packet-loss concealment, and G.711 only. A `sips:` URI parses
+but the transport does not encrypt it.
+
+### Design for o9irc
+
+- **Actor per call.** `IrcCall` owns one transport, one RTP socket, one sink,
+  and a teardown path. Removing the call or `hangup` stops the signalling
+  tasks and closes every socket exactly once. Calls are separate from
+  `IrcNetwork`; a network only maps a nickname or `/call` target to a URI.
+- **View.** `/view/calls/<id>/` with `status` (`idle`, `registering`,
+  `dialing`, `ringing`, `incall`, `closed`, `error`), `peer`, `code`,
+  `reason`, `lasterror`, `stats` (`sent`, `received`, `lost`), `mute`
+  (read/write), `volume`, and `hangup` (write). `/view/calls.list` lists the
+  live calls. The terminal gets `/call`, `/answer`, `/hangup`, and `/mute`,
+  all through the same files.
+- **Commands.** `call<TAB><uri>` registers if needed, then invites.
+  `answer<TAB><id>` and `hangup<TAB><id>` control an incoming dialog; the
+  first implementation may be outgoing-only, with incoming calls added when
+  the fake UAS exists.
+- **Credential handling.** Registration credentials come from 9front
+  factotum, following decision 4 for SASL; they are never written to the
+  profile or a view file. A missing credential fails `registering` with a
+  status line, not a crash.
+- **Media.** Bind one UDP socket per call and send 20 ms G.711 frames. The
+  RTP reader runs in `spawn proc` because the UDP control file has no read
+  timeout; the sink task owns the PCM connection and is closed before the
+  call is marked `closed`. `mute` stops sending frames without tearing down
+  the dialog.
+- **Identity.** Generate Call-ID, From tag, and branch per call (a random or
+  serial value, not `getpid()`), so two calls in one service do not share a
+  dialog.
+- **Transport limits.** Ship UDP and digest only, and state in the profile
+  and README that `sips:` is parsed but not encrypted until a TLS transport
+  exists. The TLS dial fix in decision 5 is a prerequisite for any later
+  TLS work.
+- **No channel conferences.** Start with one-to-one calls. Mixing a channel's
+  members is a separate design (who mixes, where the audio is written, what
+  happens when a member drops) and is not assumed here.
+
+### Tests
+
+- Host or QEMU offline test from `e2e_sip.o9`: parse/render, URI defaults,
+  and digest output; run it without a network.
+- QEMU with a fake SIP registrar and UAS written like the fake IRC server:
+  answer 401 once, assert the second REGISTER/INVITE carries the digest,
+  ACK and BYE, and a SDP answer that points at a UDP echo socket.
+- RTP check: sequence numbers and timestamps advance by one and 160 per
+  20 ms frame, the echo payload decodes to the expected PCM length, and the
+  sink receives exactly the number of bytes the call sends.
+- Blocking test: a UAS that accepts UDP but never answers must leave the
+  service responsive (`status` still readable) and must time out with
+  `lasterror`; this is the same failure mode as the TLS handshake.
+- Teardown: hang up during dialing, during ringing, and during a call; no
+  socket or task survives, and the next call works.
+- The live FreeSWITCH test stays opt-in (`O9IRC_TEST_SIP_LIVE=1`) and is not
+  part of the default suite.
+
+**Exit criteria:** two o9irc instances can place a call to a SIP echo peer,
+the audio is audible through the configured sink, a stalled peer does not
+freeze the service, and hanging up cleans up every socket.
 
 ---
 
