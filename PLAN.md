@@ -90,9 +90,10 @@ open: true dynamic network ids, a network root per network in the left tree,
 two-server and migration tests, and the FileTree concurrency spike.
 
 Phases 8 and 9 were approved on 2026-11-30 by Scott. Phase 8 has started with
-`historymeta.o9`, the pure manifest and path rules; the rest of both phases is
-not implemented yet. Those sections describe how the o9c 0d80078 `stdlib`
-already behaves and what o9irc has to add around it.
+`historymeta.o9` and `historyfeed.o9`, the pure manifest and path rules and
+the bounded month-file writer; the hyper feed integration and the rest of
+both phases are not implemented yet. Those sections describe how the o9c
+0d80078 `stdlib` already behaves and what o9irc has to add around it.
 
 ---
 
@@ -421,7 +422,8 @@ DCC is a separate project, not a checkbox:
 objective-9c 0d80078 (`stdlib/hypercore.o9`, `stdlib/hyperdrive.o9`,
 `o9_hypercore_lang.c`, `o9_seedlib.c`, and their e2e tests) and from
 `docs/HYPERCORE.md`. The pure manifest and path rules are in
-`historymeta.o9`; the rest of the phase is not implemented.
+`historymeta.o9`; the bounded month-file feed/writer is in `historyfeed.o9`.
+The hyper feed integration and the rest are not implemented.
 
 **Goal:** a network's transcript can be verified after the local snapshot is
 lost, and a user can offer a file or a directory to a peer over IRC signalling
@@ -645,8 +647,12 @@ handle, and download task has one owner and one close, and all run through
 
 ### Tests
 
-- Manifest and feed unit test on the host: create a feed with a fixed seed,
-  append two transcripts, reopen, verify every block, and compare the
+- Manifest and writer unit test on the host: encode and decode entries,
+  append and bound a month file, upsert and atomically replace the manifest,
+  rotate on a month boundary, and check the BLAKE2b-256 vectors. This is in
+  `test/host_logic.o9`; the atomic rename on 9front still needs the QEMU run.
+- Feed unit test on the host for a later step: create a feed with a fixed
+  seed, append two transcripts, reopen, verify every block, and compare the
   manifest with the view's `historyversion`.
 - QEMU: publish a drive, serve it on `127.0.0.1`, read it through `Swarm`,
   and compare bytes with the on-disk transcript; repeat with an old

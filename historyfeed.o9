@@ -1,0 +1,462 @@
+// historyfeed.o9 - write-behind history feed for one network.
+//
+// A month file is plain transcript text at
+//   <dir>/<conversation-key>/<yyyy-mm>.txt
+// and <dir>/manifest.tab has one HistoryMeta entry per month file.  This
+// layer owns the pure append/upsert/rotation rules and the small amount of
+// local I/O that applies them: read the month file, bound it, hash it, write
+// it and the manifest through a temp file, and rename the temp into place.
+//
+// The hyper feed is not opened here.  A later layer hands the month bytes to
+// DriveWriter; this one keeps the drive's manifest and local files correct.
+
+import "historymeta.o9";
+
+// BLAKE2b-256 in lowercase hex, the feed's content hash.
+function HistoryHashRaw(string data) string {
+    string out;
+    c {
+        extern void crypto_blake2b(uchar*, ulong, const uchar*, ulong);
+        static char hex[] = "0123456789abcdef";
+        uchar h[32];
+        uchar empty;
+        uchar *p;
+        char buf[65];
+        int i;
+
+        p = (uchar*)o9_string_data(data);
+        if(o9_string_len(data) == 0){
+            empty = 0;
+            p = &empty;
+        }
+        crypto_blake2b(h, sizeof h, p, o9_string_len(data));
+        for(i = 0; i < sizeof h; i++){
+            buf[2*i] = hex[(h[i] >> 4) & 15];
+            buf[2*i + 1] = hex[h[i] & 15];
+        }
+        buf[64] = 0;
+        out = o9_string_from_c(buf);
+    }
+    return out;
+}
+
+// Missing file is "", unreadable or oversized is nil.
+function HistoryReadRaw(string path) string {
+    string out;
+    c {
+        char *name;
+        char *buf;
+        Dir *d;
+        int fd;
+        vlong n;
+
+        out = nil;
+        name = o9_string_cstr(path);
+        if(name != nil){
+            d = dirstat(name);
+            if(d == nil){
+                out = o9_string_new("", 0);
+            } else {
+                if((d->mode & DMDIR) == 0 && d->length >= 0 &&
+                   d->length <= 4194304){
+                    buf = malloc(d->length + 1);
+                    if(buf != nil){
+                        fd = open(name, OREAD);
+                        if(fd >= 0){
+                            n = readn(fd, buf, d->length);
+                            close(fd);
+                            if(n == d->length){
+                                out = o9_string_new(buf, n);
+                            }
+                        }
+                        free(buf);
+                    }
+                }
+                free(d);
+            }
+            free(name);
+        }
+    }
+    return out;
+}
+
+function HistoryMkdirRaw(string path) bool {
+    bool out;
+    c {
+        char *name;
+        Dir *d;
+        int fd;
+
+        out = 0;
+        name = o9_string_cstr(path);
+        if(name != nil){
+            d = dirstat(name);
+            if(d != nil){
+                out = (d->mode & DMDIR) != 0;
+                free(d);
+            } else {
+                fd = create(name, OREAD, DMDIR|0755);
+                if(fd >= 0){
+                    close(fd);
+                    out = 1;
+                }
+            }
+            free(name);
+        }
+    }
+    return out;
+}
+
+// Write through <path>.tmp and rename it over path, so a reader sees the old
+// file or the new one, never a partial manifest.
+function HistoryAtomicRaw(string path, string content) bool {
+    bool out;
+    string tmpPath = cat(path, ".tmp");
+    c {
+        char *name;
+        char *tmp;
+        char *slash;
+        Dir wd;
+        int fd;
+        vlong done;
+        vlong n;
+        vlong w;
+
+        out = 0;
+        name = o9_string_cstr(path);
+        tmp = o9_string_cstr(tmpPath);
+        if(name != nil && tmp != nil){
+            fd = create(tmp, OWRITE|OTRUNC, 0600);
+            if(fd >= 0){
+                n = o9_string_len(content);
+                done = 0;
+                while(done < n){
+                    w = write(fd, o9_string_data(content) + done, n - done);
+                    if(w <= 0){
+                        break;
+                    }
+                    done = done + w;
+                }
+                close(fd);
+                if(done == n){
+#ifdef O9_PLAN9PORT
+                    extern int rename(const char*, const char*);
+                    if(rename(tmp, name) == 0){
+                        out = 1;
+                    }
+#else
+                    slash = strrchr(name, '/');
+                    nulldir(&wd);
+                    wd.name = slash != nil ? slash + 1 : name;
+                    if(dirwstat(tmp, &wd) == 0){
+                        out = 1;
+                    } else {
+                        /*
+                         * Stock 9P servers refuse a rename over an existing
+                         * name (ramfs returns Eexist).  Remove the old file
+                         * and retry; the rename above is the atomic path and
+                         * is used whenever the server supports it.
+                         */
+                        remove(name);
+                        if(dirwstat(tmp, &wd) == 0){
+                            out = 1;
+                        }
+                    }
+#endif
+                }
+                if(!out){
+                    remove(tmp);
+                }
+            }
+            free(tmp);
+        }
+        free(name);
+    }
+    tmpPath.dispose();
+    return out;
+}
+
+class HistoryFeed {
+    method string hash(string data) {
+        Task<string> t = spawn HistoryHashRaw(data);
+        return t.take();
+    }
+
+    // Append one complete line, then drop whole lines from the front until
+    // the result fits maxBytes.  The new line is never dropped: if it alone
+    // exceeds the bound, the result is empty and the caller must refuse it.
+    method string appendBounded(string content, string line, int64 maxBytes) {
+        string joined;
+        string rest;
+        int64 i;
+        int64 nl;
+
+        if(maxBytes <= 0 || len(line) == 0) {
+            return "";
+        }
+        joined = content;
+        if(len(joined) > 0 && cmp(slice(joined, len(joined) - 1, 1), "\n") != 0) {
+            joined = cat(joined, "\n");
+        }
+        joined = cat(joined, line);
+        while(len(joined) > maxBytes) {
+            nl = -1;
+            i = 0;
+            while(i < len(joined) && nl < 0) {
+                if(cmp(slice(joined, i, 1), "\n") == 0) {
+                    nl = i;
+                }
+                i = i + 1;
+            }
+            if(nl < 0) {
+                return "";
+            }
+            rest = slice(joined, nl + 1, len(joined) - nl - 1);
+            if(len(rest) == 0) {
+                return "";
+            }
+            joined = rest;
+        }
+        return joined;
+    }
+
+    method string tempPath(string path) {
+        return cat(path, ".tmp");
+    }
+
+    // One month file path for this stamp; a new month selects a new file.
+    method string monthPath(string dir, string key, string stamp) {
+        HistoryMeta hm = new HistoryMeta();
+        string month = hm.monthFromStamp(stamp);
+        string rel = hm.pathFor(key, month);
+        string out = hm.join(dir, rel);
+
+        month.dispose();
+        rel.dispose();
+        return out;
+    }
+
+    // Entry for path in a manifest, or "" when there is none.
+    method string lookup(string manifest, string path) {
+        HistoryMeta hm = new HistoryMeta();
+        string entry;
+        string entryPath;
+        int64 start;
+        int64 end;
+        int64 n;
+        bool sep;
+
+        n = len(manifest);
+        start = 0;
+        while(start < n) {
+            end = start;
+            sep = false;
+            while(end + 1 < n && !sep) {
+                if(cmp(slice(manifest, end, 1), "\n") == 0 &&
+                   cmp(slice(manifest, end + 1, 1), "\n") == 0) {
+                    sep = true;
+                } else {
+                    end = end + 1;
+                }
+            }
+            if(!sep) {
+                end = n;
+            }
+            entry = slice(manifest, start, end - start);
+            if(len(entry) > 0) {
+                entryPath = hm.field(entry, "path");
+                if(cmp(entryPath, path) == 0) {
+                    entryPath.dispose();
+                    return entry;
+                }
+                entryPath.dispose();
+            }
+            entry.dispose();
+            if(sep) {
+                start = end + 2;
+            } else {
+                start = n;
+            }
+        }
+        return "";
+    }
+
+    method int64 entryCount(string manifest) {
+        int64 count;
+        int64 start;
+        int64 end;
+        int64 n;
+        bool sep;
+
+        count = 0;
+        n = len(manifest);
+        start = 0;
+        while(start < n) {
+            end = start;
+            sep = false;
+            while(end + 1 < n && !sep) {
+                if(cmp(slice(manifest, end, 1), "\n") == 0 &&
+                   cmp(slice(manifest, end + 1, 1), "\n") == 0) {
+                    sep = true;
+                } else {
+                    end = end + 1;
+                }
+            }
+            if(!sep) {
+                end = n;
+            }
+            if(end > start) {
+                count = count + 1;
+            }
+            if(sep) {
+                start = end + 2;
+            } else {
+                start = n;
+            }
+        }
+        return count;
+    }
+
+    // Replace the entry for key/month in place, or append it.  Other entries
+    // are kept byte for byte.
+    method string upsert(string manifest, string key, string month, int64 mtime,
+                         string contentHash) {
+        HistoryMeta hm = new HistoryMeta();
+        string entryNew;
+        string target;
+        string out;
+        string entry;
+        string entryPath;
+        string block;
+        int64 start;
+        int64 end;
+        int64 n;
+        bool sep;
+        bool replaced;
+
+        entryNew = hm.encode(key, month, mtime, contentHash);
+        target = hm.pathFor(key, month);
+        if(len(entryNew) == 0 || len(target) == 0) {
+            entryNew.dispose();
+            target.dispose();
+            return "";
+        }
+        out = "";
+        replaced = false;
+        n = len(manifest);
+        start = 0;
+        while(start < n) {
+            end = start;
+            sep = false;
+            while(end + 1 < n && !sep) {
+                if(cmp(slice(manifest, end, 1), "\n") == 0 &&
+                   cmp(slice(manifest, end + 1, 1), "\n") == 0) {
+                    sep = true;
+                } else {
+                    end = end + 1;
+                }
+            }
+            if(!sep) {
+                end = n;
+            }
+            entry = slice(manifest, start, end - start);
+            if(len(entry) > 0) {
+                entryPath = hm.field(entry, "path");
+                if(cmp(entryPath, target) == 0) {
+                    if(!replaced) {
+                        out = cat(out, entryNew);
+                        replaced = true;
+                    }
+                } else {
+                    block = cat(entry, "\n\n");
+                    out = cat(out, block);
+                    block.dispose();
+                }
+                entryPath.dispose();
+            }
+            entry.dispose();
+            if(sep) {
+                start = end + 2;
+            } else {
+                start = n;
+            }
+        }
+        if(!replaced) {
+            out = cat(out, entryNew);
+        }
+        entryNew.dispose();
+        target.dispose();
+        return out;
+    }
+
+    method string readText(string path) {
+        Task<string> t = spawn HistoryReadRaw(path);
+        return t.take();
+    }
+
+    method bool ensureDir(string path) {
+        Task<bool> t = spawn HistoryMkdirRaw(path);
+        return t.take();
+    }
+
+    method bool writeAtomic(string path, string content) {
+        Task<bool> t = spawn HistoryAtomicRaw(path, content);
+        return t.take();
+    }
+
+    // Append one line, bound the month file, update its manifest entry with
+    // the new hash and mtime, and replace the manifest atomically.  mtime is
+    // the Unix seconds of the line's server stamp.
+    method bool append(string dir, string key, string line, string stamp,
+                       int64 mtime, int64 maxBytes) {
+        HistoryMeta hm = new HistoryMeta();
+        string month;
+        string rel;
+        string path;
+        string keydir;
+        string mpath;
+        string old;
+        string next;
+        string h;
+        string manifest;
+        string updated;
+        bool ok;
+
+        ok = false;
+        month = hm.monthFromStamp(stamp);
+        rel = hm.pathFor(key, month);
+        path = hm.join(dir, rel);
+        keydir = hm.join(dir, key);
+        mpath = hm.join(dir, "manifest.tab");
+        if(len(month) > 0 && len(path) > 0 && len(keydir) > 0 &&
+           len(mpath) > 0 && ensureDir(dir) && ensureDir(keydir)) {
+            old = readText(path);
+            if(old != nil) {
+                next = appendBounded(old, line, maxBytes);
+                if(len(next) > 0) {
+                    h = hash(next);
+                    if(hm.hashValid(h) && writeAtomic(path, next)) {
+                        manifest = readText(mpath);
+                        if(manifest != nil) {
+                            updated = upsert(manifest, key, month, mtime, h);
+                            if(len(updated) > 0) {
+                                ok = writeAtomic(mpath, updated);
+                            }
+                            updated.dispose();
+                            manifest.dispose();
+                        }
+                    }
+                    h.dispose();
+                }
+                next.dispose();
+                old.dispose();
+            }
+        }
+        month.dispose();
+        rel.dispose();
+        path.dispose();
+        keydir.dispose();
+        mpath.dispose();
+        return ok;
+    }
+}

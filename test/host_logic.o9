@@ -7,6 +7,7 @@ import "history.o9";
 import "file.o9";
 import "gui.o9";
 import "historymeta.o9";
+import "historyfeed.o9";
 
 function HostFontRaw() int64 {
     use { draw }
@@ -401,6 +402,73 @@ main {
     badEntry.dispose();
     entry.dispose();
     hash.dispose();
+
+    // Hyper history feed/writer: content hash, bounded append, manifest
+    // upsert, month rotation, and atomic replace.  Uses a private /tmp base.
+    HistoryFeed hf = new HistoryFeed();
+    print("hfhash0=<", hf.hash(""), ">\n");
+    print("hfhashabc=<", hf.hash("abc"), ">\n");
+    string bounded = hf.appendBounded("aaaa\nbbbb\n", "cccc\n", 12);
+    print("hfbound=", cmp(bounded, "bbbb\ncccc\n") == 0, "\n");
+    string toolarge = hf.appendBounded("aaaa\n", "01234567890123456789\n", 12);
+    print("hfboundbig=", len(toolarge) == 0, "\n");
+    string hh = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    string m1 = hm.encode("2374657374", "2026-11", 1, hh);
+    string m2 = hm.encode("626f62", "2026-11", 2, hh);
+    string man = cat(m1, m2);
+    string merged = hf.upsert(man, "2374657374", "2026-11", 99, hh);
+    print("hfentries=", hf.entryCount(merged), "\n");
+    print("hfupsert=", hm.field(hf.lookup(merged, "2374657374/2026-11.txt"), "mtime"), "\n");
+    print("hfkeep=", hm.field(hf.lookup(merged, "626f62/2026-11.txt"), "mtime"), "\n");
+    print("hftemp=<", hf.tempPath("/tmp/manifest.tab"), ">\n");
+    print("hfmonth=<", hf.monthPath("/tmp/o9irc-hf", "2374657374", "2026-01-31 23:59:59"), ">\n");
+
+    string base = cat("/tmp/o9irc-hf-", intstr(getpid()));
+    string key = "2374657374";
+    string jan = "[2026-01-31 23:59:59] <alice> january\n";
+    string feb = "[2026-02-01 00:00:00] <bob> february\n";
+    bool a1 = hf.append(base, key, jan, "2026-01-31 23:59:59", 1000, 4096);
+    bool a2 = hf.append(base, key, feb, "2026-02-01 00:00:00", 2000, 4096);
+    string mpath = hm.join(base, "manifest.tab");
+    string janpath = hm.join(base, hm.pathFor(key, "2026-01"));
+    string febpath = hm.join(base, hm.pathFor(key, "2026-02"));
+    string manifest = hf.readText(mpath);
+    string janText = hf.readText(janpath);
+    string febText = hf.readText(febpath);
+    print("hfwjan=", a1 && cmp(janText, jan) == 0, "\n");
+    print("hfwfeb=", a2 && cmp(febText, feb) == 0, "\n");
+    print("hfwmcount=", hf.entryCount(manifest), "\n");
+    print("hfwjmt=", hm.field(hf.lookup(manifest, hm.pathFor(key, "2026-01")), "mtime"), "\n");
+    print("hfwfmt=", hm.field(hf.lookup(manifest, hm.pathFor(key, "2026-02")), "mtime"), "\n");
+    print("hfwjhash=", cmp(hm.field(hf.lookup(manifest, hm.pathFor(key, "2026-01")), "contentHash"), hf.hash(jan)) == 0, "\n");
+    print("hfwatomic=", fileexists(hf.tempPath(janpath)) == 0 && fileexists(hf.tempPath(mpath)) == 0, "\n");
+    string newest = "[2026-01-31 23:59:59] <carol> newest\n";
+    bool a3 = hf.append(base, key, newest, "2026-01-31 23:59:59", 3000, 60);
+    string manifest2 = hf.readText(mpath);
+    string newestText = hf.readText(janpath);
+    print("hfwbounded=", a3 && cmp(newestText, newest) == 0, "\n");
+    print("hfwbmt=", hm.field(hf.lookup(manifest2, hm.pathFor(key, "2026-01")), "mtime"), "\n");
+    print("hfwbhash=", cmp(hm.field(hf.lookup(manifest2, hm.pathFor(key, "2026-01")), "contentHash"), hf.hash(newest)) == 0, "\n");
+    newestText.dispose();
+    manifest2.dispose();
+    newest.dispose();
+    febText.dispose();
+    janText.dispose();
+    manifest.dispose();
+    febpath.dispose();
+    janpath.dispose();
+    mpath.dispose();
+    feb.dispose();
+    jan.dispose();
+    key.dispose();
+    base.dispose();
+    merged.dispose();
+    man.dispose();
+    m2.dispose();
+    m1.dispose();
+    hh.dispose();
+    toolarge.dispose();
+    bounded.dispose();
 
     text.dispose();
     print("HOST LOGIC DONE\n");
