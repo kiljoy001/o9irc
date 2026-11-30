@@ -76,6 +76,13 @@ class HistoryStore {
         return hyper.length();
     }
 
+    method string key() {
+        if(!ready || !enabled) {
+            return "";
+        }
+        return hyper.key();
+    }
+
     method bool verify() {
         if(!enabled) {
             return true;

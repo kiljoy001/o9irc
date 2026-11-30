@@ -514,6 +514,19 @@ Trust the sources and their e2e expectations, not the prose.
   file servers that support it; where the old name has to be removed first,
   a failed second rename keeps the tmp, and `openManifest` adopts a lone tmp
   on open.
+- **Feed block granularity.** Each store append currently writes the whole
+  month file as one feed block. With the 1 MiB month bound and one 512-byte
+  line per append, a full month is 2048 appends and about 1 GiB of feed
+  data (512 B + 1 KiB + ... + 1 MiB), which is O(n²) in the month size. A
+  64-line batch (32 KiB) is 32 appends and about 16.5 MiB; a 5 s batch at
+  2 lines/s (10 lines, 5 KiB) is about 205 appends and about 103 MiB.
+  Appending only the new bytes would be about 1 MiB for a full month, with
+  one leaf hash per delta. That needs `startBlock`/`blockCount` in the
+  month manifest entry (the o9c drive manifest already has those columns)
+  and a whole-month `contentHash` computed from the deltas or a Merkle root.
+  Recommendation: switch to delta blocks before enabling `o9irchyper` in
+  the service. The current snapshot block is acceptable only for the local
+  materialized month; this step does not change it.
 - **View additions.** Keep `transcript` and `historypath` unchanged. Add
   read-only `historykey` (the drive key or capability), `historyversion` (the
   metadata length last appended), and `historystatus` (`current`, `behind`,
@@ -663,9 +676,10 @@ handle, and download task has one owner and one close, and all run through
 - Feed unit test on the host: create a feed with a fixed seed, append two
   transcripts through the bounded month writer, reopen and verify every
   block, and compare the manifest's content hash with the block at
-  `historyversion`. The disabled store writes nothing and leaves today's
-  history file unchanged. This is in `test/host_logic.o9` and
-  `historystore.o9`.
+  `historyversion`. A restart continues the version and keeps the key; a
+  corrupted feed block makes open and verify fail while the local month file
+  still reads. The disabled store writes nothing and leaves today's history
+  file unchanged. This is in `test/host_logic.o9` and `historystore.o9`.
 - QEMU: publish a drive, serve it on `127.0.0.1`, read it through `Swarm`,
   and compare bytes with the on-disk transcript; repeat with an old
   `openAt` version and an encrypted capability.

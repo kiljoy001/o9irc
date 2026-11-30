@@ -486,6 +486,7 @@ main {
     bool hsb = store.append(key, hsfeb, "2026-02-01 00:00:00", 2200, 4096);
     int64 hsver = store.historyversion();
     bool hsverify = store.verify();
+    string hskey = store.key();
     string hsman = store.manifest();
     string hsb0 = store.block(0);
     string hsb1 = store.block(1);
@@ -498,9 +499,45 @@ main {
     HistoryStore hsagain = new HistoryStore(hsfeed, hsstate);
     hsagain.enable("1");
     bool hsreopen = hsagain.open(seed);
-    print("hsreopen=", hsreopen, " hsrv=", hsagain.historyversion(),
+    int64 hsrv0 = hsagain.historyversion();
+    string hsmar = "[2026-03-01 00:00:00] <carol> feed march\n";
+    bool hsra = hsagain.append(key, hsmar, "2026-03-01 00:00:00", 3300, 4096);
+    int64 hsrv1 = hsagain.historyversion();
+    string hsblock2 = hsagain.block(2);
+    print("hsreopen=", hsreopen, " hsrv=", hsrv0,
         " hsrverify=", hsagain.verify(), " hsrb0=",
         cmp(hsagain.block(0), hsjan) == 0, "\n");
+    print("hsrestart=", hsreopen, " hsra=", hsra, " hsrv0=", hsrv0,
+        " hsrv1=", hsrv1, " hsrkey=", cmp(hskey, hsagain.key()) == 0,
+        " hsrverify=", hsagain.verify(), " hsrblock=",
+        cmp(hsblock2, hsmar) == 0, "\n");
+
+    // Corrupt a feed block on disk: open and verify must report the error,
+    // while the local month file stays readable.
+    string hsffeed = cat(hsbase, "-failfeed");
+    string hsfstate = cat(hsbase, "-failstate");
+    HistoryStore hsf = new HistoryStore(hsffeed, hsfstate);
+    hsf.enable("1");
+    bool hsfopen = hsf.open(seed);
+    bool hsfappend = hsf.append(key, hsjan, "2026-01-31 23:59:59", 1300, 4096);
+    string hsfdata = cat(hsffeed, "/data");
+    string hsfblob = readfile(hsfdata);
+    string hsfbyte = slice(hsfblob, 0, 1);
+    string hsfrepl = "X";
+    if(cmp(hsfbyte, "X") == 0) {
+        hsfrepl = "Y";
+    }
+    string hsfbadblob = cat(hsfrepl, slice(hsfblob, 1, len(hsfblob) - 1));
+    writefile(hsfdata, hsfbadblob);
+    HistoryStore hsfbad = new HistoryStore(hsffeed, hsfstate);
+    hsfbad.enable("1");
+    bool hsfbadopen = hsfbad.open(seed);
+    string hsfmonth = hsfbad.monthText(key, "2026-01-31 23:59:59");
+    print("hsfail=", hsfopen, " hsfappend=", hsfappend, " hsfbadopen=",
+        hsfbadopen, " hsfverify=", hsfbad.verify(), " hsferror=",
+        cmp(hsfbad.error(), "feed verification failed") == 0, " hsfver=",
+        hsfbad.historyversion(), " hsfmonth=", cmp(hsfmonth, hsjan) == 0,
+        "\n");
 
     string hsoffstate = cat(hsbase, "-off");
     string hsofffeed = cat(hsbase, "-offfeed");
@@ -522,6 +559,17 @@ main {
     hsoffmonth.dispose();
     hsofffeed.dispose();
     hsoffstate.dispose();
+    hsfmonth.dispose();
+    hsfbadblob.dispose();
+    hsfrepl.dispose();
+    hsfbyte.dispose();
+    hsfblob.dispose();
+    hsfdata.dispose();
+    hsfstate.dispose();
+    hsffeed.dispose();
+    hsblock2.dispose();
+    hsmar.dispose();
+    hskey.dispose();
     hsb1.dispose();
     hsb0.dispose();
     hsman.dispose();
