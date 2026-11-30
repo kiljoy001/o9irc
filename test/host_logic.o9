@@ -624,6 +624,10 @@ main {
         cmp(hsfbad.error(), "feed verification failed") == 0, " hsfver=",
         hsfbad.historyversion(), " hsfmonth=", cmp(hsfmonth, hsjan) == 0,
         "\n");
+    Task<int64> hsfbadappend = spawn proc HistoryStoreAppendRaw(hsffeed,
+        hsfstate, key, hsjan, "2026-01-31 23:59:59", 1400, 4096);
+    int64 hsfbadver = hsfbadappend.take();
+    print("hsfappendbad=", hsfbadver, "\n");
 
     // The o9irchyper gate and the no-seed feed path used by ircfs.
     Task<bool> hf0 = spawn HistoryStoreEnabledRaw("");

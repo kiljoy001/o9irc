@@ -84,33 +84,6 @@ class HistoryStore {
         return true;
     }
 
-    // Cheap open for the append path: create the feed if it is missing, but
-    // do not verify every block on each write.  Startup uses open().
-    method bool attach(string seedHex) {
-        Feed f;
-        string head;
-        int64 created;
-
-        f = new Feed(feedDir);
-        head = cat(feedDir, "/head.tab");
-        if(fileexists(head) == 0) {
-            if(len(seedHex) == 0) {
-                created = f.create();
-            } else {
-                created = f.createSeed(seedHex);
-            }
-            if(created != 0) {
-                errmsg = "cannot create the feed";
-                head.dispose();
-                return false;
-            }
-        }
-        head.dispose();
-        hyper = f;
-        ready = true;
-        return true;
-    }
-
     // Feed block count after the last append.  The month manifest entry
     // carries its startBlock and blockCount; rebuildMonth concatenates them.
     method int64 historyversion() {
@@ -382,7 +355,9 @@ class HistoryStore {
 }
 
 // Proc-backed entry points for ircfs.  They take only strings so ircfs can
-// spawn them with proc; each attaches to the feed without a full verify.
+// spawn them with proc; both verify the feed on open, so append detects
+// post-start corruption.  Append verifies the whole feed each call; the
+// write-behind should batch before broad use.
 function HistoryStoreInfoRaw(string feedDir, string stateDir) string {
     HistoryStore s = new HistoryStore(feedDir, stateDir);
     string key;
@@ -404,7 +379,7 @@ function HistoryStoreAppendRaw(string feedDir, string stateDir, string key,
     HistoryStore s = new HistoryStore(feedDir, stateDir);
 
     s.enable("1");
-    if(!s.attach("")) {
+    if(!s.open("")) {
         return -1;
     }
     if(!s.append(key, line, stamp, mtime, maxBytes)) {

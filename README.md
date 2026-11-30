@@ -150,7 +150,9 @@ per-network Hypercore feed under `networks/<id>/hyper/`; `1`, `on`, and
 compressed history files are unchanged. `hyperkey`, `hyperversion`, and
 `hyperstatus` report the feed key, block count, and state. The feed stores
 one delta block per line and rebuilds a month from the manifest's
-`startBlock`/`blockCount` range.
+`startBlock`/`blockCount` range. An append verifies the feed first, so a feed
+corrupted after startup reports `hyperstatus` error instead of extending the
+log.
 The service hosts up to eight networks: the permanent `default` network and up
 to seven added networks. An added network gets a stable id from the server host
 (`irc.libera.chat` becomes `libera`, `irc.oftc.net` becomes `oftc`, an address

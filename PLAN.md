@@ -427,9 +427,11 @@ objective-9c 0d80078 (`stdlib/hypercore.o9`, `stdlib/hyperdrive.o9`,
 `historymeta.o9`; the bounded month-file feed/writer is in `historyfeed.o9`;
 the optional delta-block feed copy is in `historystore.o9`. `ircfs.o9` reads
 `o9irchyper`, opens the feed with `HistoryStoreInfoRaw`, and appends each
-persisted line with `HistoryStoreAppendRaw`; the switch defaults off. The
-9front delta guest test is staged in `test/test_historydelta_qemu.py`. The
-view and service integration and the rest are not implemented.
+persisted line with `HistoryStoreAppendRaw`; the switch defaults off. Append
+verifies the feed on open, so post-start corruption fails the append instead
+of adding to a broken log. The 9front delta guest test is staged in
+`test/test_historydelta_qemu.py`. The view and service integration and the
+rest are not implemented.
 
 **Goal:** a network's transcript can be verified after the local snapshot is
 lost, and a user can offer a file or a directory to a peer over IRC signalling
@@ -557,6 +559,10 @@ Trust the sources and their e2e expectations, not the prose.
   call is a kernel operation. They run through `spawn proc`, one owner per
   handle, one close per handle, and never on the service proc. This is the
   same rule the TLS dial needs.
+- **Verification cost.** `HistoryStoreAppendRaw` verifies the whole feed on
+  every append, so post-start corruption is detected before another block is
+  written. That is O(feed) per line; the write-behind should batch, or use a
+  long-lived proc, before broad use.
 - **Default off.** `o9irchyper` enables the write-behind; disabled,
   `hyperstatus` reports `disabled` and history behaves exactly as it does
   today. It stays off by default until the staged 9front delta and restart
@@ -695,6 +701,10 @@ handle, and download task has one owner and one close, and all run through
   `0`, and `off` as disabled and `1`, `on`, and `true` as enabled; the
   proc-backed `HistoryStoreInfoRaw` and `HistoryStoreAppendRaw` create a
   no-seed feed, keep the same key, and return versions 1 and 2.
+- Append verification: after corrupting a feed block, `HistoryStoreAppendRaw`
+  returns -1 because it verifies the feed on open, and the local month file
+  still reads. This is the host-testable part of the Phase 8 failure test;
+  the service-level `historystatus` run still needs the guest.
 - QEMU: publish a drive, serve it on `127.0.0.1`, read it through `Swarm`,
   and compare bytes with the on-disk transcript; repeat with an old
   `openAt` version and an encrypted capability.
