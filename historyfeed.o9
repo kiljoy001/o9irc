@@ -163,7 +163,8 @@ function HistoryAtomicRaw(string path, string content) bool {
                     slash = strrchr(name, '/');
                     nulldir(&wd);
                     wd.name = slash != nil ? slash + 1 : name;
-                    if(dirwstat(tmp, &wd) == 0){
+                    /* 9front's dirwstat returns non-negative on success. */
+                    if(dirwstat(tmp, &wd) >= 0){
                         out = 1;
                     } else if(hadOld){
                         /*
@@ -175,7 +176,7 @@ function HistoryAtomicRaw(string path, string content) bool {
                         if(remove(name) == 0){
                             removedOld = 1;
                         }
-                        if(dirwstat(tmp, &wd) == 0){
+                        if(dirwstat(tmp, &wd) >= 0){
                             out = 1;
                         }
                     }
@@ -216,7 +217,7 @@ function HistoryAdoptRaw(string tmpPath, string path) bool {
             slash = strrchr(name, '/');
             nulldir(&wd);
             wd.name = slash != nil ? slash + 1 : name;
-            if(dirwstat(tmp, &wd) == 0){
+            if(dirwstat(tmp, &wd) >= 0){
                 out = 1;
             }
 #endif

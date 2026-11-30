@@ -655,8 +655,9 @@ handle, and download task has one owner and one close, and all run through
 - Manifest and writer unit test on the host: encode and decode entries,
   append and bound a month file, upsert and atomically replace the manifest,
   adopt a lone tmp manifest, rotate on a month boundary, and check the
-  BLAKE2b-256 vectors. This is in `test/host_logic.o9`; the atomic rename on
-  9front still needs the QEMU run.
+  BLAKE2b-256 vectors. This is in `test/host_logic.o9`. The 9front
+  rename/fallback and adoption paths are covered by
+  `test/test_historyfeed_qemu.py`.
 - Feed unit test on the host for a later step: create a feed with a fixed
   seed, append two transcripts, reopen, verify every block, and compare the
   manifest with the view's `historyversion`.

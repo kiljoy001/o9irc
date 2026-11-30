@@ -206,7 +206,8 @@ O9IRC_STRESS_COUNT=200 python3 test/test_ircfs_qemu.py /path/to/9front-with-curr
 
 `test/test_irc_qemu.py`, `test/test_ircfs_qemu.py`,
 `test/test_filetree_spike_qemu.py`, `test/test_networks_qemu.py`,
-`test/test_migration_qemu.py`, and `test/test_gui_mock_qemu.py` can run
+`test/test_migration_qemu.py`, `test/test_historyfeed_qemu.py`, and
+`test/test_gui_mock_qemu.py` can run
 against an already-running 9front VM that serves vtfs. Set `O9IRC_VM_VTFS` to
 its host
 and port, and `O9IRC_HOST_ADDR` to this host's address that the guest can
@@ -223,6 +224,7 @@ O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TO
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_filetree_spike_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_networks_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_migration_qemu.py
+O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_historyfeed_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_gui_mock_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/vm_guest.py cleanup
 ```

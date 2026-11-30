@@ -1,0 +1,73 @@
+// 9front check for HistoryAtomicRaw and openManifest on a real file server.
+//
+// A: replace over an existing manifest.  On a server that refuses a rename
+//    over an existing name this takes the remove-then-wstat fallback.
+// B: write a manifest where the old name is absent.
+// C: leave only manifest.tab.tmp and let openManifest adopt it.
+import "historymeta.o9";
+import "historyfeed.o9";
+
+main {
+    HistoryFeed hf = new HistoryFeed();
+    HistoryMeta hm = new HistoryMeta();
+    string base = "/tmp/o9irc-hfvm";
+    string key = "2374657374";
+    string hh = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    string e1 = hm.encode(key, "2026-01", 1000, hh);
+    string e2 = hm.encode(key, "2026-01", 2000, hh);
+    string e3 = hm.encode("626f62", "2026-03", 3000, hh);
+    string mpath = hm.join(base, "manifest.tab");
+    string mtmp = cat(mpath, ".tmp");
+    string bpath = hm.join(base, "absent.tab");
+    string btmp = cat(bpath, ".tmp");
+    string cbase = cat(base, "-adopt");
+    string cpath = hm.join(cbase, "manifest.tab");
+    string ctmp = cat(cpath, ".tmp");
+    bool a1;
+    bool a2;
+    bool b1;
+    bool c1;
+    string got;
+    int64 wrote;
+    string adopted;
+
+    hf.ensureDir(base);
+
+    // A: first write creates the manifest, second replaces it.
+    a1 = hf.writeAtomic(mpath, e1);
+    a2 = hf.writeAtomic(mpath, e2);
+    got = hf.readText(mpath);
+    print("A create=", a1, " replace=", a2, " match=", cmp(got, e2) == 0,
+        " tmp=", fileexists(mtmp), "\n");
+    got.dispose();
+
+    // B: no old name at the target.
+    b1 = hf.writeAtomic(bpath, e1);
+    got = hf.readText(bpath);
+    print("B write=", b1, " match=", cmp(got, e1) == 0,
+        " tmp=", fileexists(btmp), "\n");
+    got.dispose();
+
+    // C: only the tmp file exists; openManifest adopts it.
+    hf.ensureDir(cbase);
+    wrote = writefile(ctmp, e3);
+    adopted = hf.openManifest(cbase);
+    print("C write=", wrote >= 0, " match=", cmp(adopted, e3) == 0,
+        " main=", fileexists(cpath), " tmp=", fileexists(ctmp), "\n");
+    adopted.dispose();
+
+    e3.dispose();
+    e2.dispose();
+    e1.dispose();
+    hh.dispose();
+    ctmp.dispose();
+    cpath.dispose();
+    cbase.dispose();
+    btmp.dispose();
+    bpath.dispose();
+    mtmp.dispose();
+    mpath.dispose();
+    key.dispose();
+    base.dispose();
+    print("DONE\n");
+}
