@@ -33,6 +33,7 @@ else:
 PLAN9 = Path(os.environ.get("PLAN9", "/usr/local/plan9"))
 
 HOST_FILES = ("libo9host.a", "host_ui_main.o", "o9_view.o")
+HYPERCORE_LANG = OBJECTIVE / "o9_hypercore_lang.c"
 
 
 def need(path, hint):
@@ -52,6 +53,8 @@ def main():
              "build objective-9c's host runtime first:\n"
              "  O9_HOST_BUILD=/tmp/o9host sh "
              f"{OBJECTIVE}/tools/host_test.sh")
+    need(HYPERCORE_LANG, "set OBJECTIVE_9C_REPO to the source tree with "
+         "o9_hypercore_lang.c")
     for tool in ("9c", "9l"):
         if shutil.which(tool) is None:
             sys.exit(f"host logic: {tool} is not on PATH (install plan9port)")
@@ -82,8 +85,17 @@ def main():
         if cp.returncode != 0:
             sys.exit("host logic: compile failed\n" + cp.stderr.decode(errors="replace"))
 
+        langflags = ["9c", "-DO9_PLAN9PORT", "-D_STDINT_PLAN9_H",
+                    f"-I{OBJECTIVE}", f"-I{OBJECTIVE / 'libtab'}",
+                    "-o", "o9_hypercore_lang.o", str(HYPERCORE_LANG)]
+        cp = run(langflags, work)
+        if cp.returncode != 0:
+            sys.exit("host logic: hypercore language compile failed\n" +
+                     cp.stderr.decode(errors="replace"))
+
         lflags = ["9l", "-o", "host_logic.bin",
                   str(HOST_BUILD / "host_ui_main.o"), "host_logic.o",
+                  "o9_hypercore_lang.o",
                   str(HOST_BUILD / "o9_view.o"),
                   str(HOST_BUILD / "libo9host.a"),
                   f"-L{PLAN9 / 'lib'}", "-l9", "-lthread", "-lbio",

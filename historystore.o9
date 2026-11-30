@@ -1,0 +1,152 @@
+// historystore.o9 - optional Hypercore copy of the month transcripts.
+//
+// The local HistoryFeed writer is always the source of truth for the files
+// today's client reads.  When enabled (the future o9irchyper switch), each
+// bounded month write is also appended to a fixed-seed Hypercore feed, so a
+// later restart can reopen the feed, verify every block, and compare the
+// manifest entry's contentHash with the block at historyversion.
+//
+// Disabled, open() creates nothing and append() stops after the local files,
+// which leaves the existing history files exactly as they are today.
+
+import "historymeta.o9";
+import "historyfeed.o9";
+import "hypercore.o9";
+
+class HistoryStore {
+    private HistoryFeed writer;
+    private Feed hyper;
+    private string feedDir;
+    private string stateDir;
+    private string errmsg;
+    private bool enabled;
+    private bool ready;
+
+    method HistoryStore(string feedPath, string statePath) {
+        writer = new HistoryFeed();
+        feedDir = feedPath;
+        stateDir = statePath;
+        errmsg = "";
+        enabled = false;
+        ready = false;
+    }
+
+    // The store starts off.  enable("1") is the o9irchyper switch; call it
+    // before open().
+    method bool enable(string value) {
+        enabled = cmp(value, "1") == 0 || cmp(value, "on") == 0 ||
+                  cmp(value, "true") == 0;
+        ready = false;
+        return enabled;
+    }
+
+    method bool open(string seedHex) {
+        Feed f;
+        int64 opened;
+        int64 created;
+
+        if(!enabled) {
+            ready = true;
+            return true;
+        }
+        f = new Feed(feedDir);
+        opened = f.open();
+        if(opened == 0) {
+            errmsg = "feed verification failed";
+            return false;
+        }
+        if(opened < 0) {
+            created = f.createSeed(seedHex);
+            if(created != 0) {
+                errmsg = "cannot create the feed";
+                return false;
+            }
+        }
+        hyper = f;
+        ready = true;
+        return true;
+    }
+
+    // Feed block count after the last append.  The manifest entry for the
+    // last month carries the contentHash of the block at version - 1.
+    method int64 historyversion() {
+        if(!ready || !enabled) {
+            return 0;
+        }
+        return hyper.length();
+    }
+
+    method bool verify() {
+        if(!enabled) {
+            return true;
+        }
+        if(!ready) {
+            return false;
+        }
+        return hyper.verify() == 1;
+    }
+
+    method string block(int64 index) {
+        if(!ready || !enabled || index < 0) {
+            return "";
+        }
+        return hyper.get(index);
+    }
+
+    method string manifest() {
+        if(!enabled) {
+            return "";
+        }
+        return writer.openManifest(stateDir);
+    }
+
+    method string monthText(string key, string stamp) {
+        string path;
+        string out;
+
+        if(!enabled) {
+            return "";
+        }
+        path = writer.monthPath(stateDir, key, stamp);
+        out = writer.readText(path);
+        path.dispose();
+        return out;
+    }
+
+    method string error() {
+        return errmsg;
+    }
+
+    method bool append(string key, string line, string stamp, int64 mtime,
+                       int64 maxBytes) {
+        string path;
+        string content;
+        int64 index;
+
+        if(!enabled) {
+            return true;
+        }
+        if(!ready) {
+            errmsg = "feed is not open";
+            return false;
+        }
+        if(!writer.append(stateDir, key, line, stamp, mtime, maxBytes)) {
+            errmsg = "month write failed";
+            return false;
+        }
+        path = writer.monthPath(stateDir, key, stamp);
+        content = writer.readText(path);
+        path.dispose();
+        if(content == nil) {
+            errmsg = "cannot read the month file";
+            return false;
+        }
+        index = hyper.append(content);
+        content.dispose();
+        if(index < 0) {
+            errmsg = "feed append failed";
+            return false;
+        }
+        return true;
+    }
+}

@@ -292,10 +292,11 @@ O9_HOST_BUILD=/tmp/o9host python3 test/host_logic.py
 ```
 
 The second command transpiles the real GUI, protocol, and history modules with
-`o9c --no-facade`, links objective-9c's host runtime, and checks input/profile
-helpers, the zlib history roundtrip, and transcript wrapping and hit testing.
-It also runs `test/check_task_lifetime.py`, which rejects a `Task.await()` left
-without a matching close in long-running code.
+`o9c --no-facade`, compiles objective-9c's `o9_hypercore_lang.c`, links the
+host runtime, and checks input/profile helpers, the zlib history roundtrip,
+the manifest writer, and the fixed-seed feed roundtrip. It also runs
+`test/check_task_lifetime.py`, which rejects a `Task.await()` left without a
+matching close in long-running code.
 
 The formal specs under `spec/` are checked by a small runner:
 

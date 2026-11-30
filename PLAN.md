@@ -90,10 +90,11 @@ open: true dynamic network ids, a network root per network in the left tree,
 two-server and migration tests, and the FileTree concurrency spike.
 
 Phases 8 and 9 were approved on 2026-11-30 by Scott. Phase 8 has started with
-`historymeta.o9` and `historyfeed.o9`, the pure manifest and path rules and
-the bounded month-file writer; the hyper feed integration and the rest of
-both phases are not implemented yet. Those sections describe how the o9c
-0d80078 `stdlib` already behaves and what o9irc has to add around it.
+`historymeta.o9`, `historyfeed.o9`, and `historystore.o9`: the pure manifest
+and path rules, the bounded month-file writer, and the optional fixed-seed
+Hypercore copy. The rest of both phases is not implemented yet. Those
+sections describe how the o9c 0d80078 `stdlib` already behaves and what
+o9irc has to add around it.
 
 ---
 
@@ -422,8 +423,9 @@ DCC is a separate project, not a checkbox:
 objective-9c 0d80078 (`stdlib/hypercore.o9`, `stdlib/hyperdrive.o9`,
 `o9_hypercore_lang.c`, `o9_seedlib.c`, and their e2e tests) and from
 `docs/HYPERCORE.md`. The pure manifest and path rules are in
-`historymeta.o9`; the bounded month-file feed/writer is in `historyfeed.o9`.
-The hyper feed integration and the rest are not implemented.
+`historymeta.o9`; the bounded month-file feed/writer is in `historyfeed.o9`;
+the optional fixed-seed feed copy is in `historystore.o9`. The view and
+service integration and the rest are not implemented.
 
 **Goal:** a network's transcript can be verified after the local snapshot is
 lost, and a user can offer a file or a directory to a peer over IRC signalling
@@ -658,9 +660,12 @@ handle, and download task has one owner and one close, and all run through
   BLAKE2b-256 vectors. This is in `test/host_logic.o9`. The 9front
   rename/fallback and adoption paths are covered by
   `test/test_historyfeed_qemu.py`.
-- Feed unit test on the host for a later step: create a feed with a fixed
-  seed, append two transcripts, reopen, verify every block, and compare the
-  manifest with the view's `historyversion`.
+- Feed unit test on the host: create a feed with a fixed seed, append two
+  transcripts through the bounded month writer, reopen and verify every
+  block, and compare the manifest's content hash with the block at
+  `historyversion`. The disabled store writes nothing and leaves today's
+  history file unchanged. This is in `test/host_logic.o9` and
+  `historystore.o9`.
 - QEMU: publish a drive, serve it on `127.0.0.1`, read it through `Swarm`,
   and compare bytes with the on-disk transcript; repeat with an old
   `openAt` version and an encrypted capability.

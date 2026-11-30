@@ -8,6 +8,7 @@ import "file.o9";
 import "gui.o9";
 import "historymeta.o9";
 import "historyfeed.o9";
+import "historystore.o9";
 
 function HostFontRaw() int64 {
     use { draw }
@@ -468,6 +469,68 @@ main {
     adoptpath.dispose();
     adoptentry.dispose();
     adoptbase.dispose();
+
+    // Feed integration: a fixed-seed feed, two month transcripts through the
+    // bounded writer, reopen and verify every block.  The disabled store must
+    // leave the feed uncreated and today's history file unchanged.
+    string hsbase = cat("/tmp/o9irc-hs-", intstr(getpid()));
+    string hsfeed = cat(hsbase, "-feed");
+    string hsstate = cat(hsbase, "-state");
+    string seed = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    string hsjan = "[2026-01-31 23:59:59] <alice> feed january\n";
+    string hsfeb = "[2026-02-01 00:00:00] <bob> feed february\n";
+    HistoryStore store = new HistoryStore(hsfeed, hsstate);
+    store.enable("1");
+    bool hsopen = store.open(seed);
+    bool hsa = store.append(key, hsjan, "2026-01-31 23:59:59", 1100, 4096);
+    bool hsb = store.append(key, hsfeb, "2026-02-01 00:00:00", 2200, 4096);
+    int64 hsver = store.historyversion();
+    bool hsverify = store.verify();
+    string hsman = store.manifest();
+    string hsb0 = store.block(0);
+    string hsb1 = store.block(1);
+    print("hsopen=", hsopen, " hsa=", hsa, " hsb=", hsb, " hsver=", hsver,
+        " hsverify=", hsverify, "\n");
+    print("hsb0=", cmp(hsb0, hsjan) == 0, " hsb1=", cmp(hsb1, hsfeb) == 0, "\n");
+    print("hsentries=", hf.entryCount(hsman), " hsvhash=",
+        cmp(hm.field(hf.lookup(hsman, hm.pathFor(key, "2026-02")), "contentHash"),
+            hf.hash(store.block(hsver - 1))) == 0, "\n");
+    HistoryStore hsagain = new HistoryStore(hsfeed, hsstate);
+    hsagain.enable("1");
+    bool hsreopen = hsagain.open(seed);
+    print("hsreopen=", hsreopen, " hsrv=", hsagain.historyversion(),
+        " hsrverify=", hsagain.verify(), " hsrb0=",
+        cmp(hsagain.block(0), hsjan) == 0, "\n");
+
+    string hsoffstate = cat(hsbase, "-off");
+    string hsofffeed = cat(hsbase, "-offfeed");
+    hf.ensureDir(hsoffstate);
+    writefile(cat(hsoffstate, "/today.o9h"), "today\n");
+    HistoryStore hsoff = new HistoryStore(hsofffeed, hsoffstate);
+    bool hsoffopen = hsoff.open(seed);
+    bool hsoffappend = hsoff.append(key, hsjan, "2026-01-31 23:59:59", 1200, 4096);
+    string hsoffmonth = hsoff.monthText(key, "2026-01-31 23:59:59");
+    string hsoffman = hsoff.manifest();
+    string hsofftoday = readfile(cat(hsoffstate, "/today.o9h"));
+    print("hsoff=", hsoffopen, " hsoffa=", hsoffappend, " hsofffeed=",
+        fileexists(hsofffeed), " hsoffempty=",
+        len(hsoffmonth) == 0 && len(hsoffman) == 0,
+        " hsofftoday=", cmp(hsofftoday, "today\n") == 0, " hsoffver=",
+        hsoff.historyversion(), "\n");
+    hsofftoday.dispose();
+    hsoffman.dispose();
+    hsoffmonth.dispose();
+    hsofffeed.dispose();
+    hsoffstate.dispose();
+    hsb1.dispose();
+    hsb0.dispose();
+    hsman.dispose();
+    hsfeb.dispose();
+    hsjan.dispose();
+    seed.dispose();
+    hsstate.dispose();
+    hsfeed.dispose();
+    hsbase.dispose();
     newestText.dispose();
     manifest2.dispose();
     newest.dispose();

@@ -167,4 +167,9 @@ hfwbhash=1
 hfadopt=1
 hfadoptclean=1
 hfmissing=<>
+hsopen=1 hsa=1 hsb=1 hsver=2 hsverify=1
+hsb0=1 hsb1=1
+hsentries=2 hsvhash=1
+hsreopen=1 hsrv=2 hsrverify=1 hsrb0=1
+hsoff=1 hsoffa=1 hsofffeed=0 hsoffempty=1 hsofftoday=1 hsoffver=0
 HOST LOGIC DONE
