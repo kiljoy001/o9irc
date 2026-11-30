@@ -466,8 +466,10 @@ Hypercore-compatible tree:
   verifies the log, and the 32-byte encryption key decrypts blocks. The
   capability is `key || enckey` (128 hex characters); a drive key alone, or a
   wrong encryption key, cannot read the manifest.
-- `DriveController` serves the manifest as a read-only 9P tree. The view is
-  text, so binary file bodies are hex at that boundary.
+- `DriveController` serves the manifest as a read-only 9P tree and returns
+  the stored bytes. `docs/HYPERCORE.md` says binary bodies should be
+  hex-encoded at the view boundary, so a binary file offer has to do that in
+  the application layer; the drive itself does not.
 
 The e2e tests in `stdlib/` are the specification of that behavior:
 `e2e_drive_seed` (publish, serve, read through `Remote`), `e2e_drive_net` and
@@ -553,9 +555,11 @@ directory offer adds or replaces one file without changing the drive key.
 **Signalling over IRC.** Use CTCP, the `\x01...\x01` PRIVMSG body, because the
 client already sends CTCP ACTION through the outbound pacer and `IrcSend`
 accepts a `0x01` byte while rejecting CR/LF and refusing a line over 510
-bytes. Incoming non-ACTION CTCP is deliberately kept out of the transcript
-today (`IrcActionTextRaw`), so the service needs a CTCP parser and a place to
-surface the request. A request and its reply can be:
+bytes. Incoming CTCP is not parsed today: `IrcActionTextRaw` special-cases
+only ACTION, and every other PRIVMSG body, control bytes included, goes
+through `recordChat`. The service therefore needs a CTCP parser and must keep
+unknown CTCP out of the transcript before an offer can be surfaced. A request
+and its reply can be:
 
 ```text
 PRIVMSG <nick> :\001HYPER OFFER <id> <address> <capability> <name>\001
@@ -779,7 +783,7 @@ NOTICE  <caller> :\001CALL DECLINE <id>\001
 
 `caller-addr` and `callee-addr` are SIP UDP addresses (`host!port` or
 `udp!host!port`, whichever the view normalises to). The token is a one-time
-value from `RandomEntropyBoundedRaw` (libc `truerand`), not
+value built from `RandomEntropyBoundedRaw` (libc `truerand`), not
 `RandomNextRaw`; it expires after about a minute and is checked on the
 INVITE. It correlates the CTCP exchange and stops unsolicited INVITEs from
 being answered, but it is not an authenticator: the token travels in
@@ -843,9 +847,9 @@ A microphone is a separate gap. `audio.o9` is a sink and audio(3)'s
 tone or a file source, as `e2e_sip_call` does. A capture device and API must
 be chosen before a two-way conversation with a local microphone is possible.
 
-**NAT.** The o9c sources have no STUN, ICE, or TURN; all addresses come from
-the local stack. `SipTransport.host()` returns the local address of the UDP
-socket and `SdpOffer.audio` puts it in `o=` and `c=`. Therefore:
+**NAT.** For SIP, the o9c sources have no STUN, ICE, or TURN; all addresses
+come from the local stack. `SipTransport.host()` returns the local address of
+the UDP socket and `SdpOffer.audio` puts it in `o=` and `c=`. Therefore:
 
 - Same LAN: direct SIP and RTP work with the private addresses.
 - NATed caller, public callee: the INVITE reaches the callee. The reply only
@@ -861,13 +865,13 @@ socket and `SdpOffer.audio` puts it in `o=` and `c=`. Therefore:
   holepunch/UDX path, which may cross NAT but is not a guarantee, is not STUN
   or ICE, and is out of scope for the first tests.
 
-`vm5` and the harness: local QEMU mode uses `-netdev user` with guest
+The harness has two modes. Local QEMU mode uses `-netdev user` with guest
 10.0.2.15 and host 10.0.2.2, so the guest can dial the host but the host
 cannot open a new connection to the guest without a forward. Remote/vtfs mode
-guarantees guest to `O9IRC_HOST_ADDR` HTTP and host to guest vtfs, not
-arbitrary inbound IP. P2P tests therefore put both endpoints in the guest on
-loopback (two services, different ports) and test only the outgoing leg
-against a host fake UAS. A passing vm5 run is not evidence that a call
+(the vm5 path) guarantees guest to `O9IRC_HOST_ADDR` HTTP and host to guest
+vtfs, not arbitrary inbound IP. P2P tests therefore put both endpoints in the
+guest on loopback (two services, different ports) and test only the outgoing
+leg against a host fake UAS. A passing vm5 run is not evidence that a call
 crosses a real NAT.
 
 **GUI.** The left tree gets a Calls root with one row per call (direction,
