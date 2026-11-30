@@ -55,8 +55,8 @@ the phase headers.
 
 Estimates are working days for one developer familiar with o9c and 9front, and
 include tests and documentation but not review latency. Phases 8 and 9 were
-approved on 2026-11-30 by Scott. Nothing in either phase is implemented yet;
-both are part of the current milestone.
+approved on 2026-11-30 by Scott. Phase 8 has started with the pure history
+manifest and path module; the rest of both phases is not implemented yet.
 
 ### Status
 
@@ -89,9 +89,10 @@ selected network and adds next/add/remove/connect/disconnect actions. Still
 open: true dynamic network ids, a network root per network in the left tree,
 two-server and migration tests, and the FileTree concurrency spike.
 
-Phases 8 and 9 were approved on 2026-11-30 by Scott. Nothing is implemented
-yet; those sections describe how the o9c 0d80078 `stdlib` already behaves and
-what o9irc has to add around it.
+Phases 8 and 9 were approved on 2026-11-30 by Scott. Phase 8 has started with
+`historymeta.o9`, the pure manifest and path rules; the rest of both phases is
+not implemented yet. Those sections describe how the o9c 0d80078 `stdlib`
+already behaves and what o9irc has to add around it.
 
 ---
 
@@ -419,7 +420,8 @@ DCC is a separate project, not a checkbox:
 **Status: approved 2026-11-30 by Scott.** This phase is derived from
 objective-9c 0d80078 (`stdlib/hypercore.o9`, `stdlib/hyperdrive.o9`,
 `o9_hypercore_lang.c`, `o9_seedlib.c`, and their e2e tests) and from
-`docs/HYPERCORE.md`. Nothing below exists in o9irc yet.
+`docs/HYPERCORE.md`. The pure manifest and path rules are in
+`historymeta.o9`; the rest of the phase is not implemented.
 
 **Goal:** a network's transcript can be verified after the local snapshot is
 lost, and a user can offer a file or a directory to a peer over IRC signalling

@@ -6,6 +6,7 @@ import "state.o9";
 import "history.o9";
 import "file.o9";
 import "gui.o9";
+import "historymeta.o9";
 
 function HostFontRaw() int64 {
     use { draw }
@@ -368,6 +369,38 @@ main {
     tree2.dispose();
     treeIndexes.dispose();
     treeSep.dispose();
+
+    // Hyper history manifest entries and path safety.  No kernel calls:
+    // the conversation key is the string from IrcViewKeyRaw (the QEMU test
+    // uses channels/2374657374 for #test), and the month comes from a stamp.
+    HistoryMeta hm = new HistoryMeta();
+    print("hmkey=", hm.keyValid("2374657374"), "\n");
+    print("hmkeybad=", hm.keyValid("2374ABCD"), "\n");
+    print("hmmonth=<", hm.monthFromStamp("2026-11-30 12:00:00"), ">\n");
+    print("hmmonthbad=<", hm.monthFromStamp("2026-13-01 00:00:00"), ">\n");
+    print("hmpath=<", hm.pathFor("2374657374", "2026-11"), ">\n");
+    print("hmpathbad=<", hm.pathFor("2374657374", "2026-13"), ">\n");
+    string hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    string entry = hm.encode("2374657374", "2026-11", 1790000000, hash);
+    print("hmfields=<", hm.field(entry, "path"), "|", hm.field(entry, "mtime"), ">\n");
+    print("hmvalid=", hm.valid(entry), "\n");
+    string badEntry = cat("path=2374657374/2026-11.txt\n\tmtime=nope\n\tcontentHash=", hash);
+    print("hminvalid=", hm.valid(badEntry), "\n");
+    print("hmsafe=", hm.safePath("a/b.txt"), "\n");
+    print("hmdotdot=", hm.safePath("../x"), "\n");
+    print("hmnestdotdot=", hm.safePath("a/../../x"), "\n");
+    print("hmabs=", hm.safePath("/etc/passwd"), "\n");
+    print("hmdot=", hm.safePath("a/./b"), "\n");
+    print("hmdbl=", hm.safePath("a//b"), "\n");
+    print("hmtrail=", hm.safePath("a/b/"), "\n");
+    print("hmjoin=<", hm.join("/tmp/o9irc-dl", "a/b.txt"), ">\n");
+    print("hmjoinescape=<", hm.join("/tmp/o9irc-dl", "../x"), ">\n");
+    print("hmjoinabs=<", hm.join("/tmp/o9irc-dl", "/etc/passwd"), ">\n");
+    print("hmjoinbase=<", hm.join("/tmp/../etc", "x"), ">\n");
+    print("hmencodebad=<", hm.encode("2374657374", "2026-11", 1, "nothex"), ">\n");
+    badEntry.dispose();
+    entry.dispose();
+    hash.dispose();
 
     text.dispose();
     print("HOST LOGIC DONE\n");

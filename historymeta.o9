@@ -1,0 +1,338 @@
+// historymeta.o9 - per-network hyper history manifest entries and path rules.
+//
+// One .tab entry describes one conversation and month:
+//
+//   path=<conversation-key>/<yyyy-mm>.txt
+//       mtime=<unix seconds of the last line>
+//       contentHash=<64 hex>
+//
+// The conversation key is the case-folded hex key IrcViewKeyRaw produces for
+// the 9P view, so the manifest never depends on a display name.  These
+// methods are pure string rules: no file, network, or clock calls.
+
+class HistoryMeta {
+    internal method int64 hexdigit(string c) {
+        if(cmp(c, "0") == 0) { return 0; }
+        if(cmp(c, "1") == 0) { return 1; }
+        if(cmp(c, "2") == 0) { return 2; }
+        if(cmp(c, "3") == 0) { return 3; }
+        if(cmp(c, "4") == 0) { return 4; }
+        if(cmp(c, "5") == 0) { return 5; }
+        if(cmp(c, "6") == 0) { return 6; }
+        if(cmp(c, "7") == 0) { return 7; }
+        if(cmp(c, "8") == 0) { return 8; }
+        if(cmp(c, "9") == 0) { return 9; }
+        if(cmp(c, "a") == 0) { return 10; }
+        if(cmp(c, "b") == 0) { return 11; }
+        if(cmp(c, "c") == 0) { return 12; }
+        if(cmp(c, "d") == 0) { return 13; }
+        if(cmp(c, "e") == 0) { return 14; }
+        if(cmp(c, "f") == 0) { return 15; }
+        return -1;
+    }
+
+    internal method int64 decdigit(string c) {
+        if(cmp(c, "0") == 0) { return 0; }
+        if(cmp(c, "1") == 0) { return 1; }
+        if(cmp(c, "2") == 0) { return 2; }
+        if(cmp(c, "3") == 0) { return 3; }
+        if(cmp(c, "4") == 0) { return 4; }
+        if(cmp(c, "5") == 0) { return 5; }
+        if(cmp(c, "6") == 0) { return 6; }
+        if(cmp(c, "7") == 0) { return 7; }
+        if(cmp(c, "8") == 0) { return 8; }
+        if(cmp(c, "9") == 0) { return 9; }
+        return -1;
+    }
+
+    internal method bool hex(string s) {
+        int64 i;
+        int64 n;
+
+        n = len(s);
+        if(n == 0 || (n % 2) != 0) {
+            return false;
+        }
+        i = 0;
+        while(i < n) {
+            if(hexdigit(slice(s, i, 1)) < 0) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    // A conversation key is the even-length lowercase hex string IrcViewKeyRaw
+    // returns; the view caps the target at 64 bytes, so the key at 128 chars.
+    method bool keyValid(string key) {
+        int64 n;
+
+        n = len(key);
+        if(n < 2 || n > 128 || (n % 2) != 0) {
+            return false;
+        }
+        return hex(key);
+    }
+
+    // A feed content hash is one BLAKE2b-256 value in lowercase hex.
+    method bool hashValid(string hash) {
+        return len(hash) == 64 && hex(hash);
+    }
+
+    method bool monthValid(string month) {
+        int64 i;
+        int64 m;
+
+        if(len(month) != 7) {
+            return false;
+        }
+        if(cmp(slice(month, 4, 1), "-") != 0) {
+            return false;
+        }
+        i = 0;
+        while(i < 4) {
+            if(decdigit(slice(month, i, 1)) < 0) {
+                return false;
+            }
+            i = i + 1;
+        }
+        i = 5;
+        while(i < 7) {
+            if(decdigit(slice(month, i, 1)) < 0) {
+                return false;
+            }
+            i = i + 1;
+        }
+        m = decdigit(slice(month, 5, 1)) * 10 + decdigit(slice(month, 6, 1));
+        return m >= 1 && m <= 12;
+    }
+
+    // The history stamp is "YYYY-MM-DD HH:MM:SS"; the manifest uses YYYY-MM.
+    method string monthFromStamp(string stamp) {
+        string month;
+
+        if(len(stamp) < 7) {
+            return "";
+        }
+        month = slice(stamp, 0, 7);
+        if(!monthValid(month)) {
+            return "";
+        }
+        return month;
+    }
+
+    method string pathFor(string key, string month) {
+        if(!keyValid(key) || !monthValid(month)) {
+            return "";
+        }
+        return cat(cat(key, "/"), cat(month, ".txt"));
+    }
+
+    method string encode(string key, string month, int64 mtime, string hash) {
+        string path;
+        string out;
+
+        path = pathFor(key, month);
+        if(len(path) == 0 || !hashValid(hash)) {
+            return "";
+        }
+        out = cat("path=", path);
+        out = cat(out, cat("\n\tmtime=", intstr(mtime)));
+        out = cat(out, cat("\n\tcontentHash=", cat(hash, "\n\n")));
+        return out;
+    }
+
+    // Value of a field in one entry block; leading tabs/spaces are ignored.
+    method string field(string entry, string name) {
+        int64 i;
+        int64 j;
+        int64 p;
+        int64 eq;
+        int64 n;
+        string line;
+        bool found;
+
+        n = len(entry);
+        i = 0;
+        while(i < n) {
+            j = i;
+            while(j < n && cmp(slice(entry, j, 1), "\n") != 0) {
+                j = j + 1;
+            }
+            line = slice(entry, i, j - i);
+            i = j + 1;
+            p = 0;
+            while(p < len(line) &&
+                  (cmp(slice(line, p, 1), "\t") == 0 ||
+                   cmp(slice(line, p, 1), " ") == 0)) {
+                p = p + 1;
+            }
+            line = slice(line, p, len(line) - p);
+            eq = -1;
+            p = 0;
+            found = false;
+            while(p < len(line) && !found) {
+                if(cmp(slice(line, p, 1), "=") == 0) {
+                    eq = p;
+                    found = true;
+                } else {
+                    p = p + 1;
+                }
+            }
+            if(eq > 0 && cmp(slice(line, 0, eq), name) == 0) {
+                return slice(line, eq + 1, len(line) - eq - 1);
+            }
+        }
+        return "";
+    }
+
+    internal method bool decimal(string s) {
+        int64 i;
+
+        if(len(s) == 0) {
+            return false;
+        }
+        i = 0;
+        while(i < len(s)) {
+            if(decdigit(slice(s, i, 1)) < 0) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    // A valid entry has the path, a decimal mtime, and a 64-hex content hash.
+    method bool valid(string entry) {
+        string path;
+        string key;
+        string file;
+        string month;
+        int64 i;
+        int64 slash;
+
+        path = field(entry, "path");
+        if(len(path) == 0 || !safePath(path)) {
+            return false;
+        }
+        slash = -1;
+        i = 0;
+        while(i < len(path)) {
+            if(cmp(slice(path, i, 1), "/") == 0) {
+                if(slash >= 0) {
+                    return false;
+                }
+                slash = i;
+            }
+            i = i + 1;
+        }
+        if(slash <= 0) {
+            return false;
+        }
+        key = slice(path, 0, slash);
+        file = slice(path, slash + 1, len(path) - slash - 1);
+        if(!keyValid(key) || len(file) < 5) {
+            return false;
+        }
+        if(cmp(slice(file, len(file) - 4, 4), ".txt") != 0) {
+            return false;
+        }
+        month = slice(file, 0, len(file) - 4);
+        if(!monthValid(month)) {
+            return false;
+        }
+        if(!decimal(field(entry, "mtime"))) {
+            return false;
+        }
+        return hashValid(field(entry, "contentHash"));
+    }
+
+    // One component of a relative path: no separator, no "." or "..", and no
+    // line or tab characters that would break the manifest or the view.
+    method bool safeName(string name) {
+        int64 i;
+
+        if(len(name) == 0 || cmp(name, ".") == 0 || cmp(name, "..") == 0) {
+            return false;
+        }
+        i = 0;
+        while(i < len(name)) {
+            // o9c 0.4.0 compiles "\r" as the letter r; build the CR byte.
+            if(cmp(slice(name, i, 1), "/") == 0 ||
+               cmp(slice(name, i, 1), "\n") == 0 ||
+               cmp(slice(name, i, 1), chr(13)) == 0 ||
+               cmp(slice(name, i, 1), "\t") == 0) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    // A relative path is safe when every component is, so "..", an absolute
+    // path, a trailing slash, and doubled slashes are all refused.
+    method bool safePath(string rel) {
+        int64 i;
+        int64 start;
+        int64 n;
+        string comp;
+
+        n = len(rel);
+        if(n == 0 || cmp(slice(rel, 0, 1), "/") == 0) {
+            return false;
+        }
+        if(cmp(slice(rel, n - 1, 1), "/") == 0) {
+            return false;
+        }
+        i = 0;
+        start = 0;
+        while(i <= n) {
+            if(i == n || cmp(slice(rel, i, 1), "/") == 0) {
+                comp = slice(rel, start, i - start);
+                if(!safeName(comp)) {
+                    return false;
+                }
+                start = i + 1;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+
+    internal method bool baseSafe(string base) {
+        string rest;
+        int64 n;
+
+        n = len(base);
+        if(n == 0 || cmp(slice(base, 0, 1), "/") != 0) {
+            return false;
+        }
+        if(cmp(base, "/") == 0) {
+            return true;
+        }
+        rest = slice(base, 1, n - 1);
+        if(len(rest) > 0 && cmp(slice(rest, len(rest) - 1, 1), "/") == 0) {
+            rest = slice(rest, 0, len(rest) - 1);
+        }
+        if(len(rest) == 0) {
+            return false;
+        }
+        return safePath(rest);
+    }
+
+    // Join a configured download directory and a manifest path, refusing a
+    // relative path that would leave the directory or an unsafe base.
+    method string join(string base, string rel) {
+        int64 n;
+
+        if(!baseSafe(base) || !safePath(rel)) {
+            return "";
+        }
+        n = len(base);
+        if(cmp(slice(base, n - 1, 1), "/") == 0) {
+            return cat(base, rel);
+        }
+        return cat(cat(base, "/"), rel);
+    }
+}
