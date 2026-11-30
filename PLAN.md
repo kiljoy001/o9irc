@@ -50,13 +50,13 @@ the phase headers.
 | 5 | Event IDs, timestamps, unread, search | P2 | 5-7 d | 1, 3, 4 |
 | 6 | GUI polish | P2 | 4-6 d | 1, 3, 5 |
 | 7 | DCC file transfer and chat | P3 | 5+ d | 3, 6 |
-| 8 | Hypercore history and file offers | P3 (draft) | 8-10 d | 3, 5 |
-| 9 | SIP peer-to-peer voice | P3 (draft) | 8-10 d | 2, proc-backed spawn |
+| 8 | Hypercore history and file offers | P3 (approved) | 8-10 d | 3, 5 |
+| 9 | SIP peer-to-peer voice | P3 (approved) | 8-10 d | 2, proc-backed spawn |
 
 Estimates are working days for one developer familiar with o9c and 9front, and
-include tests and documentation but not review latency. Phases 8 and 9 are
-design drafts taken from the o9c standard library; they are not approved and
-are not part of the current milestone.
+include tests and documentation but not review latency. Phases 8 and 9 were
+approved on 2026-11-30 by Scott. Nothing in either phase is implemented yet;
+both are part of the current milestone.
 
 ### Status
 
@@ -89,9 +89,9 @@ selected network and adds next/add/remove/connect/disconnect actions. Still
 open: true dynamic network ids, a network root per network in the left tree,
 two-server and migration tests, and the FileTree concurrency spike.
 
-Phases 8 and 9 are design drafts only. Nothing in the hyper or SIP sections is
-implemented in o9irc; those sections describe how the o9c 0d80078 `stdlib`
-already behaves and what o9irc would have to add around it.
+Phases 8 and 9 were approved on 2026-11-30 by Scott. Nothing is implemented
+yet; those sections describe how the o9c 0d80078 `stdlib` already behaves and
+what o9irc has to add around it.
 
 ---
 
@@ -414,12 +414,12 @@ DCC is a separate project, not a checkbox:
 
 ---
 
-## Phase 8 - Hypercore history and file offers (P3, draft)
+## Phase 8 - Hypercore history and file offers (P3, approved 2026-11-30)
 
-**Status: draft, not approved.** This phase is derived from objective-9c
-0d80078 (`stdlib/hypercore.o9`, `stdlib/hyperdrive.o9`, `o9_hypercore_lang.c`,
-`o9_seedlib.c`, and their e2e tests) and from `docs/HYPERCORE.md`. Nothing
-below exists in o9irc yet.
+**Status: approved 2026-11-30 by Scott.** This phase is derived from
+objective-9c 0d80078 (`stdlib/hypercore.o9`, `stdlib/hyperdrive.o9`,
+`o9_hypercore_lang.c`, `o9_seedlib.c`, and their e2e tests) and from
+`docs/HYPERCORE.md`. Nothing below exists in o9irc yet.
 
 **Goal:** a network's transcript can be verified after the local snapshot is
 lost, and a user can offer a file or a directory to a peer over IRC signalling
@@ -674,9 +674,9 @@ today's files.
 
 ---
 
-## Phase 9 - SIP peer-to-peer voice (P3, draft)
+## Phase 9 - SIP peer-to-peer voice (P3, approved 2026-11-30)
 
-**Status: draft, not approved.** Derived from objective-9c 0d80078
+**Status: approved 2026-11-30 by Scott.** Derived from objective-9c 0d80078
 (`stdlib/sip.o9`, `stdlib/sdp.o9`, `stdlib/rtp.o9`, `stdlib/g711.o9`,
 `stdlib/audio.o9`, and `stdlib/e2e_sip*.o9`) and 9front `audio(3)`.
 
