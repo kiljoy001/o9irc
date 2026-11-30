@@ -143,6 +143,14 @@ o9irc-start 'tcp!irc.example.net!6667' nickname '#channel'
 These settings take effect when a new service starts; an already running
 service keeps its current settings. History files are private to the 9front
 user and the GUI never reads the compressed format directly.
+
+Set `o9irchyper=1` to also append each persisted transcript line to a
+per-network Hypercore feed under `networks/<id>/hyper/`; `1`, `on`, and
+`true` enable it, anything else leaves it off. It is off by default, so the
+compressed history files are unchanged. `hyperkey`, `hyperversion`, and
+`hyperstatus` report the feed key, block count, and state. The feed stores
+one delta block per line and rebuilds a month from the manifest's
+`startBlock`/`blockCount` range.
 The service hosts up to eight networks: the permanent `default` network and up
 to seven added networks. An added network gets a stable id from the server host
 (`irc.libera.chat` becomes `libera`, `irc.oftc.net` becomes `oftc`, an address

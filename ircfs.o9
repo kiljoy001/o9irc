@@ -2,6 +2,7 @@
 import "protocol.o9";
 import "state.o9";
 import "history.o9";
+import "historystore.o9";
 import "file.o9";
 import "process.o9";
 import "time.o9";
@@ -397,7 +398,11 @@ class IrcNetwork {
     private string historyDirectory;
     private string historyIndexPath;
     private string autoConnectPath;
+    private string hyperFeedDir;
+    private string hyperStateDir;
     private int64 historyLimit;
+    private int64 hyperLimit;
+    private bool hyperEnabled;
     private int64 conversationCount;
     private int64 conversationLimit;
     private string conversations;
@@ -449,6 +454,9 @@ class IrcNetwork {
         files.text("modes", "", false);
         files.text("historypath", "", false);
         files.text("historystatus", "disabled\n", false);
+        files.text("hyperkey", "", false);
+        files.text("hyperversion", "0\n", false);
+        files.text("hyperstatus", "disabled\n", false);
         autoConnectPath = "";
         if(len(directory) > 0) {
             profilePath = cat(directory, "/connection");
@@ -498,6 +506,10 @@ class IrcNetwork {
         serverHost = "";
         historyDirectory = cat(directory, "");
         historyIndexPath = "";
+        hyperFeedDir = "";
+        hyperStateDir = "";
+        hyperLimit = 262144;
+        hyperEnabled = false;
         historyLimit = maximum;
         conversationCount = 0;
         conversationLimit = 64;
@@ -530,6 +542,48 @@ class IrcNetwork {
                 Task<string> indexPath = spawn IrcHistoryIndexPathRaw(historyDirectory, address);
                 historyIndexPath = indexPath.take();
                 restoreHistoryIndex();
+            }
+        }
+        Task<bool> hyperFlag = spawn HistoryStoreEnabledRaw(getenv("o9irchyper"));
+        bool wantHyper = hyperFlag.take();
+        if(wantHyper && len(historyDirectory) > 0) {
+            hyperLimit = historyLimit;
+            if(hyperLimit < 4096) {
+                hyperLimit = 262144;
+            }
+            Task<int64> hyperDir = spawn FileMkdirAllRaw(historyDirectory);
+            if(hyperDir.take() != 0) {
+                hyperStateDir = cat(historyDirectory, "/hyper");
+                Task<int64> hyperState = spawn FileMkdirAllRaw(hyperStateDir);
+                if(hyperState.take() != 0) {
+                    hyperFeedDir = cat(hyperStateDir, "/feed");
+                    Task<string> hyperInfo = spawn proc HistoryStoreInfoRaw(
+                        hyperFeedDir, hyperStateDir);
+                    string info = hyperInfo.take();
+                    if(len(info) > 0) {
+                        Task<string> keyField = spawn StringFieldRaw(info, "\t", 0);
+                        Task<string> versionField = spawn StringFieldRaw(info, "\t", 1);
+                        string keyText = keyField.take();
+                        string versionText = versionField.take();
+                        string keyLine = cat(keyText, "\n");
+                        string versionLine = cat(versionText, "\n");
+                        files.text("hyperkey", keyLine, false);
+                        files.text("hyperversion", versionLine, false);
+                        files.text("hyperstatus", "current\n", false);
+                        hyperEnabled = true;
+                        keyLine.dispose();
+                        versionLine.dispose();
+                        keyText.dispose();
+                        versionText.dispose();
+                    } else {
+                        files.text("hyperstatus", "error: cannot open feed\n", false);
+                    }
+                    info.dispose();
+                } else {
+                    files.text("hyperstatus", "error: cannot create hyper dir\n", false);
+                }
+            } else {
+                files.text("hyperstatus", "error: cannot create history dir\n", false);
             }
         }
         if(len(firstChannel) > 0) {
@@ -742,6 +796,10 @@ class IrcNetwork {
     // Append one already formatted transcript line. The caller owns `line`.
     internal method bool storeTranscript(string key, string line, bool persist) {
         if(len(key) == 0 || !transcripts.Has(key)) { line.dispose(); return false; }
+        string hyperLine = "";
+        if(persist && hyperEnabled) {
+            hyperLine = cat(line, "");
+        }
         string next = cat(transcripts[key], line);
         line.dispose();
         bool stored = false;
@@ -788,6 +846,25 @@ class IrcNetwork {
                 }
             }
         }
+        if(persist && hyperEnabled && len(hyperLine) > 0) {
+            string stamp = nowStamp();
+            Task<int64> now = spawn TimeNowRaw();
+            int64 second = now.take();
+            Task<int64> appended = spawn proc HistoryStoreAppendRaw(
+                hyperFeedDir, hyperStateDir, key, hyperLine, stamp, second,
+                hyperLimit);
+            int64 version = appended.take();
+            if(version >= 0) {
+                string versionText = cat(intstr(version), "\n");
+                files.text("hyperversion", versionText, false);
+                files.text("hyperstatus", "current\n", false);
+                versionText.dispose();
+            } else {
+                files.text("hyperstatus", "error: append failed\n", false);
+            }
+            stamp.dispose();
+        }
+        hyperLine.dispose();
         transcripts[key] = next;
         string transcriptPath = cat(key, "/transcript");
         files.text(transcriptPath, next, false);

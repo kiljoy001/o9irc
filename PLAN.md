@@ -92,9 +92,10 @@ two-server and migration tests, and the FileTree concurrency spike.
 Phases 8 and 9 were approved on 2026-11-30 by Scott. Phase 8 has started with
 `historymeta.o9`, `historyfeed.o9`, and `historystore.o9`: the pure manifest
 and path rules, the bounded month-file writer, and the optional delta-block
-Hypercore copy. The rest of both phases is not implemented yet. Those
-sections describe how the o9c 0d80078 `stdlib` already behaves and what
-o9irc has to add around it.
+Hypercore copy. `ircfs.o9` reads `o9irchyper` and appends through the store's
+proc-backed entry points; the switch defaults off. The rest of both phases is
+not implemented yet. Those sections describe how the o9c 0d80078 `stdlib`
+already behaves and what o9irc has to add around it.
 
 ---
 
@@ -424,9 +425,11 @@ objective-9c 0d80078 (`stdlib/hypercore.o9`, `stdlib/hyperdrive.o9`,
 `o9_hypercore_lang.c`, `o9_seedlib.c`, and their e2e tests) and from
 `docs/HYPERCORE.md`. The pure manifest and path rules are in
 `historymeta.o9`; the bounded month-file feed/writer is in `historyfeed.o9`;
-the optional delta-block feed copy is in `historystore.o9`. The 9front delta
-guest test is staged in `test/test_historydelta_qemu.py`. The view and
-service integration and the rest are not implemented.
+the optional delta-block feed copy is in `historystore.o9`. `ircfs.o9` reads
+`o9irchyper`, opens the feed with `HistoryStoreInfoRaw`, and appends each
+persisted line with `HistoryStoreAppendRaw`; the switch defaults off. The
+9front delta guest test is staged in `test/test_historydelta_qemu.py`. The
+view and service integration and the rest are not implemented.
 
 **Goal:** a network's transcript can be verified after the local snapshot is
 lost, and a user can offer a file or a directory to a peer over IRC signalling
@@ -532,10 +535,11 @@ Trust the sources and their e2e expectations, not the prose.
   appends about 1 GiB, a 64-line batch about 16.5 MiB, and a 5 s batch at
   2 lines/s about 103 MiB. Those numbers are why the delta form is used.
 - **View additions.** Keep `transcript` and `historypath` unchanged. Add
-  read-only `historykey` (the drive key or capability), `historyversion` (the
-  feed block count last appended), and `historystatus` (`current`, `behind`,
-  `error: ...`, `disabled`). These are per network, not per conversation, so
-  a client can hand out one key.
+  read-only `hyperkey` (the feed key), `hyperversion` (the feed block count
+  last appended), and `hyperstatus` (`current`, `error: ...`, `disabled`);
+  these use `hyper` names because the legacy `historystatus` is the selected
+  conversation's archive status. They are per network, not per conversation,
+  so a client can hand out one key.
 - **Backfill.** A new write-only `backfill` control accepts
   `capability<TAB>path<TAB>from-version`. It opens `Swarm`/`Remote` by key,
   reads the requested transcript range, and merges lines into the live
@@ -553,9 +557,10 @@ Trust the sources and their e2e expectations, not the prose.
   call is a kernel operation. They run through `spawn proc`, one owner per
   handle, one close per handle, and never on the service proc. This is the
   same rule the TLS dial needs.
-- **Default off.** `o9irchyper` enables the write-behind; disabled, the view
-  files report `disabled` and history behaves exactly as it does today. The
-  feature is not on until the QEMU cost and the restart tests below are green.
+- **Default off.** `o9irchyper` enables the write-behind; disabled,
+  `hyperstatus` reports `disabled` and history behaves exactly as it does
+  today. It stays off by default until the staged 9front delta and restart
+  tests run.
 
 ### File offers between users (replacing DCC)
 
@@ -686,6 +691,10 @@ handle, and download task has one owner and one close, and all run through
   still reads. The disabled store writes nothing and leaves today's history
   file unchanged. `test/test_historydelta_qemu.py` stages the same
   delta/rebuild check for 9front, not yet run.
+- Hyper gate and seam on the host: `HistoryStoreEnabledRaw` treats empty,
+  `0`, and `off` as disabled and `1`, `on`, and `true` as enabled; the
+  proc-backed `HistoryStoreInfoRaw` and `HistoryStoreAppendRaw` create a
+  no-seed feed, keep the same key, and return versions 1 and 2.
 - QEMU: publish a drive, serve it on `127.0.0.1`, read it through `Swarm`,
   and compare bytes with the on-disk transcript; repeat with an old
   `openAt` version and an encrypted capability.

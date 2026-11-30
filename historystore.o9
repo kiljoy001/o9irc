@@ -18,6 +18,14 @@ import "historymeta.o9";
 import "historyfeed.o9";
 import "hypercore.o9";
 
+// The o9irchyper switch.  Empty, "0", "off", and "false" are off; "1",
+// "on", and "true" are on.  Kept as a function so ircfs can spawn it and
+// host_logic can exercise the same rule.
+function HistoryStoreEnabledRaw(string value) bool {
+    return cmp(value, "1") == 0 || cmp(value, "on") == 0 ||
+           cmp(value, "true") == 0;
+}
+
 class HistoryStore {
     private HistoryFeed writer;
     private Feed hyper;
@@ -39,8 +47,8 @@ class HistoryStore {
     // The store starts off.  enable("1") is the o9irchyper switch; call it
     // before open().
     method bool enable(string value) {
-        enabled = cmp(value, "1") == 0 || cmp(value, "on") == 0 ||
-                  cmp(value, "true") == 0;
+        Task<bool> t = spawn HistoryStoreEnabledRaw(value);
+        enabled = t.take();
         ready = false;
         return enabled;
     }
@@ -61,12 +69,43 @@ class HistoryStore {
             return false;
         }
         if(opened < 0) {
-            created = f.createSeed(seedHex);
+            if(len(seedHex) == 0) {
+                created = f.create();
+            } else {
+                created = f.createSeed(seedHex);
+            }
             if(created != 0) {
                 errmsg = "cannot create the feed";
                 return false;
             }
         }
+        hyper = f;
+        ready = true;
+        return true;
+    }
+
+    // Cheap open for the append path: create the feed if it is missing, but
+    // do not verify every block on each write.  Startup uses open().
+    method bool attach(string seedHex) {
+        Feed f;
+        string head;
+        int64 created;
+
+        f = new Feed(feedDir);
+        head = cat(feedDir, "/head.tab");
+        if(fileexists(head) == 0) {
+            if(len(seedHex) == 0) {
+                created = f.create();
+            } else {
+                created = f.createSeed(seedHex);
+            }
+            if(created != 0) {
+                errmsg = "cannot create the feed";
+                head.dispose();
+                return false;
+            }
+        }
+        head.dispose();
         hyper = f;
         ready = true;
         return true;
@@ -340,4 +379,36 @@ class HistoryStore {
         path.dispose();
         return errmsg == "";
     }
+}
+
+// Proc-backed entry points for ircfs.  They take only strings so ircfs can
+// spawn them with proc; each attaches to the feed without a full verify.
+function HistoryStoreInfoRaw(string feedDir, string stateDir) string {
+    HistoryStore s = new HistoryStore(feedDir, stateDir);
+    string key;
+    string out;
+
+    s.enable("1");
+    if(!s.open("")) {
+        return "";
+    }
+    key = s.key();
+    out = cat(cat(key, "\t"), intstr(s.historyversion()));
+    key.dispose();
+    return out;
+}
+
+function HistoryStoreAppendRaw(string feedDir, string stateDir, string key,
+                               string line, string stamp, int64 mtime,
+                               int64 maxBytes) int64 {
+    HistoryStore s = new HistoryStore(feedDir, stateDir);
+
+    s.enable("1");
+    if(!s.attach("")) {
+        return -1;
+    }
+    if(!s.append(key, line, stamp, mtime, maxBytes)) {
+        return -1;
+    }
+    return s.historyversion();
 }

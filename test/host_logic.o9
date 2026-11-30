@@ -625,6 +625,66 @@ main {
         hsfbad.historyversion(), " hsfmonth=", cmp(hsfmonth, hsjan) == 0,
         "\n");
 
+    // The o9irchyper gate and the no-seed feed path used by ircfs.
+    Task<bool> hf0 = spawn HistoryStoreEnabledRaw("");
+    Task<bool> hf1 = spawn HistoryStoreEnabledRaw("0");
+    Task<bool> hf2 = spawn HistoryStoreEnabledRaw("1");
+    Task<bool> hf3 = spawn HistoryStoreEnabledRaw("on");
+    print("hfgate=", hf0.take(), hf1.take(), hf2.take(), hf3.take(), "\n");
+    string ebase = cat(hsbase, "-empty");
+    string efeed = cat(ebase, "-feed");
+    string estate = cat(ebase, "-state");
+    HistoryStore es = new HistoryStore(efeed, estate);
+    es.enable("1");
+    bool eopen = es.open("");
+    string ekey = es.key();
+    bool eappend = es.append(key, hsjan, "2026-01-31 23:59:59", 7000, 4096);
+    HistoryStore es2 = new HistoryStore(efeed, estate);
+    es2.enable("1");
+    bool ereopen = es2.open("");
+    print("hfempty=", eopen, " hfel=", len(ekey), " hfewrite=", eappend,
+        " hfereopen=", ereopen, " hfekey=", cmp(ekey, es2.key()) == 0,
+        " hfever=", es2.historyversion(), "\n");
+    ekey.dispose();
+    estate.dispose();
+    efeed.dispose();
+    ebase.dispose();
+
+    // The proc-backed entry points ircfs calls for o9irchyper.
+    string wbase = cat(hsbase, "-wire");
+    string wfeed = cat(wbase, "-feed");
+    string wstate = cat(wbase, "-state");
+    Task<string> winfo0 = spawn proc HistoryStoreInfoRaw(wfeed, wstate);
+    string winfo = winfo0.take();
+    Task<string> wkey0t = spawn StringFieldRaw(winfo, "\t", 0);
+    Task<string> wver0t = spawn StringFieldRaw(winfo, "\t", 1);
+    string wkey0 = wkey0t.take();
+    string wver0 = wver0t.take();
+    Task<int64> wappend1 = spawn proc HistoryStoreAppendRaw(wfeed, wstate,
+        key, hsjan, "2026-01-31 23:59:59", 8000, 4096);
+    int64 wver1 = wappend1.take();
+    Task<int64> wappend2 = spawn proc HistoryStoreAppendRaw(wfeed, wstate,
+        key, hsfeb, "2026-02-01 00:00:00", 8001, 4096);
+    int64 wver2 = wappend2.take();
+    Task<string> winfo1 = spawn proc HistoryStoreInfoRaw(wfeed, wstate);
+    string winfo2 = winfo1.take();
+    Task<string> wkey1t = spawn StringFieldRaw(winfo2, "\t", 0);
+    Task<string> wver1t = spawn StringFieldRaw(winfo2, "\t", 1);
+    string wkey1 = wkey1t.take();
+    string wverText = wver1t.take();
+    print("hwire=", len(winfo) > 0, " wv0=", wver0, " wa=", wver1,
+        " wb=", wver2, " wkey=", cmp(wkey0, wkey1) == 0, " wver=",
+        wverText, "\n");
+    wverText.dispose();
+    wkey1.dispose();
+    winfo2.dispose();
+    wver0.dispose();
+    wkey0.dispose();
+    winfo.dispose();
+    wstate.dispose();
+    wfeed.dispose();
+    wbase.dispose();
+
     string hsoffstate = cat(hsbase, "-off");
     string hsofffeed = cat(hsbase, "-offfeed");
     hf.ensureDir(hsoffstate);

@@ -177,5 +177,8 @@ hdelta=1 hda=1 hdb=1 hdc=1 hdstart=0 hdcount=3 hdbytes=92 hdrebuild=1 hdhash=1 h
 hstress=1 hsok=1 hsver=2048 hsbytes=1048576 hsstart=0 hscount=2048 hsrebuild=1
 hcheckpoint=1 cp1=1 cp2=1 cp3=1 cbstart=2 cbcount=1 cbver=3 cbrebuild=1
 hsfail=1 hsfappend=1 hsfbadopen=0 hsfverify=0 hsferror=1 hsfver=0 hsfmonth=1
+hfgate=0011
+hfempty=1 hfel=64 hfewrite=1 hfereopen=1 hfekey=1 hfever=1
+hwire=1 wv0=0 wa=1 wb=2 wkey=1 wver=2
 hsoff=1 hsoffa=1 hsofffeed=0 hsoffempty=1 hsofftoday=1 hsoffver=0
 HOST LOGIC DONE
