@@ -181,5 +181,12 @@ hsfappendbad=-1
 hfgate=0011
 hfempty=1 hfel=64 hfewrite=1 hfereopen=1 hfekey=1 hfever=1
 hwire=1 wv0=0 wa=1 wb=2 wkey=1 wver=2
+foinit=1
+fotrans=1 fobad=0 fostate=1
+foprog=25
+foline=1
+foparse=1 foid=1 foname=1
+fometa=/file.txt|123|7|2
+fobadpath=<>
 hsoff=1 hsoffa=1 hsofffeed=0 hsoffempty=1 hsofftoday=1 hsoffver=0
 HOST LOGIC DONE

@@ -9,6 +9,7 @@ import "gui.o9";
 import "historymeta.o9";
 import "historyfeed.o9";
 import "historystore.o9";
+import "fileoffer.o9";
 
 function HostFontRaw() int64 {
     use { draw }
@@ -689,6 +690,36 @@ main {
     wfeed.dispose();
     wbase.dispose();
 
+    // File offer data layer: state, CTCP offer line, and drive manifest.
+    FileOffer fo = new FileOffer();
+    print("foinit=", cmp(fo.phase, "offered") == 0, "\n");
+    bool foacc = fo.transition("accepted");
+    bool fobad = fo.transition("done");
+    print("fotrans=", foacc, " fobad=", fobad, " fostate=",
+        cmp(fo.phase, "accepted") == 0, "\n");
+    fo.size = 200;
+    fo.bytes = 50;
+    print("foprog=", fo.progress(), "\n");
+    fo.id = "a1";
+    fo.address = "tcp!10.0.2.2!12345";
+    fo.key = hh;
+    fo.name = "file.txt";
+    string offerline = fo.offerLine();
+    print("foline=", len(offerline) > 0 && len(offerline) <= 460 &&
+        cmp(slice(offerline, 0, 1), chr(1)) == 0, "\n");
+    FileOffer in = new FileOffer();
+    bool foparse = in.parse(offerline);
+    print("foparse=", foparse, " foid=", cmp(in.id, "a1") == 0,
+        " foname=", cmp(in.name, "file.txt") == 0, "\n");
+    string fentry = fo.manifestEntry("/file.txt", 123, 456, 7, 2, hh);
+    print("fometa=", hm.field(fentry, "path"), "|", hm.field(fentry, "size"),
+        "|", hm.field(fentry, "startBlock"), "|",
+        hm.field(fentry, "blockCount"), "\n");
+    string fbad = fo.manifestEntry("/a/../b", 1, 1, 0, 1, hh);
+    print("fobadpath=<", fbad, ">\n");
+    fbad.dispose();
+    fentry.dispose();
+    offerline.dispose();
     string hsoffstate = cat(hsbase, "-off");
     string hsofffeed = cat(hsbase, "-offfeed");
     hf.ensureDir(hsoffstate);

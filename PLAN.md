@@ -93,8 +93,9 @@ Phases 8 and 9 were approved on 2026-11-30 by Scott. Phase 8 has started with
 `historymeta.o9`, `historyfeed.o9`, and `historystore.o9`: the pure manifest
 and path rules, the bounded month-file writer, and the optional delta-block
 Hypercore copy. `ircfs.o9` reads `o9irchyper` and appends through the store's
-proc-backed entry points; the switch defaults off. The rest of both phases is
-not implemented yet. Those sections describe how the o9c 0d80078 `stdlib`
+proc-backed entry points; the switch defaults off. `fileoffer.o9` holds the
+pure file-offer state, CTCP offer line, and drive manifest entry. The rest of
+both phases is not implemented yet. Those sections describe how the o9c 0d80078 `stdlib`
 already behaves and what o9irc has to add around it.
 
 ---
@@ -429,9 +430,10 @@ the optional delta-block feed copy is in `historystore.o9`. `ircfs.o9` reads
 `o9irchyper`, opens the feed with `HistoryStoreInfoRaw`, and appends each
 persisted line with `HistoryStoreAppendRaw`; the switch defaults off. Append
 verifies the feed on open, so post-start corruption fails the append instead
-of adding to a broken log. The 9front delta guest test is staged in
-`test/test_historydelta_qemu.py`. The view and service integration and the
-rest are not implemented.
+of adding to a broken log. `fileoffer.o9` holds the pure offer state, CTCP
+request, and drive manifest entry; the 9front delta guest test is staged in
+`test/test_historydelta_qemu.py`. The view and transfer service and the rest
+are not implemented.
 
 **Goal:** a network's transcript can be verified after the local snapshot is
 lost, and a user can offer a file or a directory to a peer over IRC signalling
@@ -705,6 +707,12 @@ handle, and download task has one owner and one close, and all run through
   returns -1 because it verifies the feed on open, and the local month file
   still reads. This is the host-testable part of the Phase 8 failure test;
   the service-level `historystatus` run still needs the guest.
+- File offer data layer on the host: a fresh offer is `offered`; invalid
+  transitions are refused; progress is computed; the CTCP offer line
+  round-trips through `parse`; and the drive manifest entry carries
+  path/size/mtime/startBlock/blockCount/contentHash while an escaping path
+  is refused. This is in `test/host_logic.o9` with `fileoffer.o9`; the
+  transfer, view, and CTCP service path still need the guest.
 - QEMU: publish a drive, serve it on `127.0.0.1`, read it through `Swarm`,
   and compare bytes with the on-disk transcript; repeat with an old
   `openAt` version and an encrypted capability.

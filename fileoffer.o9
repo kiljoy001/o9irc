@@ -1,0 +1,237 @@
+// fileoffer.o9 - pure file-offer state and wire metadata.
+//
+// A file offer moves through offered -> accepted/declined/seeding ->
+// downloading -> done/error/canceled.  The CTCP request is the only wire
+// form here; the transfer and 9P view are later steps.  Paths and hashes use
+// the same rules as the history drive.
+
+import "string.o9";
+import "historymeta.o9";
+
+class FileOffer {
+    prop string id;
+    prop string peer;
+    prop string direction;
+    prop string phase;
+    prop string name;
+    prop int64 size;
+    prop int64 bytes;
+    prop string address;
+    prop string key;
+    prop string path;
+    prop string errmsg;
+
+    method FileOffer() {
+        id = "";
+        peer = "";
+        direction = "offer";
+        phase = "offered";
+        name = "";
+        size = 0;
+        bytes = 0;
+        address = "";
+        key = "";
+        path = "";
+        errmsg = "";
+    }
+
+    method int64 progress() {
+        if(size <= 0 || bytes <= 0) {
+            return 0;
+        }
+        if(bytes >= size) {
+            return 100;
+        }
+        return bytes * 100 / size;
+    }
+
+    method bool keyValid(string value) {
+        HistoryMeta hm;
+
+        hm = new HistoryMeta();
+        if(len(value) != 64 && len(value) != 128) {
+            return false;
+        }
+        return hm.keyValid(value);
+    }
+
+    method bool validId(string value) {
+        HistoryMeta hm;
+
+        if(len(value) < 2 || len(value) > 32) {
+            return false;
+        }
+        hm = new HistoryMeta();
+        return hm.keyValid(value);
+    }
+
+    method bool validAddress(string value) {
+        bool bang;
+        int64 i;
+        string c;
+
+        if(len(value) == 0 || len(value) > 120) {
+            return false;
+        }
+        bang = false;
+        i = 0;
+        while(i < len(value)) {
+            c = slice(value, i, 1);
+            if(cmp(c, "!") == 0) {
+                bang = true;
+            }
+            if(cmp(c, " ") == 0 || cmp(c, "\t") == 0 ||
+               cmp(c, "\n") == 0 || cmp(c, chr(13)) == 0) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return bang;
+    }
+
+    method bool safeName(string value) {
+        HistoryMeta hm;
+
+        if(len(value) == 0 || len(value) > 80) {
+            return false;
+        }
+        hm = new HistoryMeta();
+        return hm.safeName(value);
+    }
+
+    method bool validDrivePath(string value) {
+        HistoryMeta hm;
+        string rel;
+
+        if(len(value) == 0 || len(value) > 600) {
+            return false;
+        }
+        if(cmp(slice(value, 0, 1), "/") != 0) {
+            return false;
+        }
+        if(cmp(slice(value, len(value) - 1, 1), "/") == 0) {
+            return false;
+        }
+        rel = slice(value, 1, len(value) - 1);
+        if(len(rel) == 0) {
+            return false;
+        }
+        hm = new HistoryMeta();
+        return hm.safePath(rel);
+    }
+
+    method string offerLine() {
+        string out;
+
+        if(!validId(id) || !validAddress(address) || !keyValid(key) ||
+           !safeName(name)) {
+            return "";
+        }
+        out = cat(chr(1), "HYPER OFFER ");
+        out = cat(out, cat(id, cat(" ", cat(address, cat(" ",
+            cat(key, cat(" ", name)))))));
+        out = cat(out, chr(1));
+        if(len(out) > 460) {
+            return "";
+        }
+        return out;
+    }
+
+    method bool parse(string body) {
+        String s;
+        String t;
+        String r;
+        string text;
+        string rest;
+        string idf;
+        string addr;
+        string keyf;
+        string namef;
+        string prefix;
+        int64 pos;
+
+        s = new String(body);
+        text = s.trim();
+        if(len(text) > 0 && cmp(slice(text, 0, 1), chr(1)) == 0) {
+            text = slice(text, 1, len(text) - 1);
+        }
+        if(len(text) > 0 &&
+           cmp(slice(text, len(text) - 1, 1), chr(1)) == 0) {
+            text = slice(text, 0, len(text) - 1);
+        }
+        prefix = "HYPER OFFER ";
+        t = new String(text);
+        if(!t.startsWith(prefix)) {
+            return false;
+        }
+        rest = t.slice(len(prefix), len(text) - len(prefix));
+        r = new String(rest);
+        idf = r.field(" ", 0);
+        addr = r.field(" ", 1);
+        keyf = r.field(" ", 2);
+        pos = len(idf) + 1 + len(addr) + 1 + len(keyf) + 1;
+        if(pos > len(rest)) {
+            return false;
+        }
+        namef = slice(rest, pos, len(rest) - pos);
+        if(!validId(idf) || !validAddress(addr) || !keyValid(keyf) ||
+           !safeName(namef)) {
+            return false;
+        }
+        id = cat(idf, "");
+        address = cat(addr, "");
+        key = cat(keyf, "");
+        name = cat(namef, "");
+        phase = "offered";
+        direction = "offer";
+        errmsg = "";
+        return true;
+    }
+
+    method string manifestEntry(string value, int64 length, int64 mtime,
+                                int64 startBlock, int64 blockCount,
+                                string contentHash) {
+        HistoryMeta hm;
+        string out;
+
+        hm = new HistoryMeta();
+        if(!validDrivePath(value) || length < 0 || mtime < 0 ||
+           startBlock < 0 || blockCount < 1 || !hm.hashValid(contentHash)) {
+            return "";
+        }
+        out = cat("path=", value);
+        out = cat(out, cat("\n\tsize=", intstr(length)));
+        out = cat(out, "\n\tmode=0644");
+        out = cat(out, cat("\n\tmtime=", intstr(mtime)));
+        out = cat(out, cat("\n\tstartBlock=", intstr(startBlock)));
+        out = cat(out, cat("\n\tblockCount=", intstr(blockCount)));
+        out = cat(out, cat("\n\tcontentHash=", cat(contentHash, "\n\n")));
+        return out;
+    }
+
+    method bool transition(string next) {
+        bool ok;
+
+        ok = false;
+        if(cmp(phase, "offered") == 0) {
+            ok = cmp(next, "accepted") == 0 || cmp(next, "declined") == 0 ||
+                 cmp(next, "seeding") == 0 || cmp(next, "canceled") == 0;
+        } else if(cmp(phase, "seeding") == 0) {
+            ok = cmp(next, "canceled") == 0 || cmp(next, "done") == 0 ||
+                 cmp(next, "error") == 0;
+        } else if(cmp(phase, "accepted") == 0) {
+            ok = cmp(next, "downloading") == 0 || cmp(next, "canceled") == 0 ||
+                 cmp(next, "error") == 0;
+        } else if(cmp(phase, "downloading") == 0) {
+            ok = cmp(next, "done") == 0 || cmp(next, "canceled") == 0 ||
+                 cmp(next, "error") == 0;
+        }
+        if(!ok) {
+            errmsg = "invalid transition";
+            return false;
+        }
+        phase = cat(next, "");
+        errmsg = "";
+        return true;
+    }
+}
