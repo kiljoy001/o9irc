@@ -449,6 +449,25 @@ main {
     print("hfwbounded=", a3 && cmp(newestText, newest) == 0, "\n");
     print("hfwbmt=", hm.field(hf.lookup(manifest2, hm.pathFor(key, "2026-01")), "mtime"), "\n");
     print("hfwbhash=", cmp(hm.field(hf.lookup(manifest2, hm.pathFor(key, "2026-01")), "contentHash"), hf.hash(newest)) == 0, "\n");
+
+    // A manifest.tab.tmp left by a failed replace is adopted on open.
+    string adoptbase = cat(base, "-adopt");
+    string adoptentry = hm.encode("626f62", "2026-03", 4000, hh);
+    bool mkadopt = hf.ensureDir(adoptbase);
+    string adoptpath = hm.join(adoptbase, "manifest.tab");
+    string adopttmp = cat(adoptpath, ".tmp");
+    int64 wrote = writefile(adopttmp, adoptentry);
+    string adopted = hf.openManifest(adoptbase);
+    print("hfadopt=", mkadopt && wrote >= 0 && cmp(adopted, adoptentry) == 0, "\n");
+    print("hfadoptclean=", fileexists(adopttmp) == 0 && fileexists(adoptpath) != 0, "\n");
+    string missing = hf.openManifest(hm.join(base, "no-manifest"));
+    print("hfmissing=<", missing, ">\n");
+    missing.dispose();
+    adopted.dispose();
+    adopttmp.dispose();
+    adoptpath.dispose();
+    adoptentry.dispose();
+    adoptbase.dispose();
     newestText.dispose();
     manifest2.dispose();
     newest.dispose();

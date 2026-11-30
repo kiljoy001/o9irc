@@ -107,8 +107,10 @@ function HistoryMkdirRaw(string path) bool {
     return out;
 }
 
-// Write through <path>.tmp and rename it over path, so a reader sees the old
-// file or the new one, never a partial manifest.
+// Write through <path>.tmp and rename it over path.  The rename is atomic
+// only where the file server supports rename-over-existing; stock 9P servers
+// do not.  There the old name is removed first, and a failed second rename
+// keeps the tmp so openManifest can adopt it.
 function HistoryAtomicRaw(string path, string content) bool {
     bool out;
     string tmpPath = cat(path, ".tmp");
@@ -117,15 +119,27 @@ function HistoryAtomicRaw(string path, string content) bool {
         char *tmp;
         char *slash;
         Dir wd;
+        Dir *d;
         int fd;
+        int hadOld;
+        int removedOld;
+        int wroteAll;
         vlong done;
         vlong n;
         vlong w;
 
         out = 0;
+        hadOld = 0;
+        removedOld = 0;
+        wroteAll = 0;
         name = o9_string_cstr(path);
         tmp = o9_string_cstr(tmpPath);
         if(name != nil && tmp != nil){
+            d = dirstat(name);
+            hadOld = d != nil;
+            if(d != nil){
+                free(d);
+            }
             fd = create(tmp, OWRITE|OTRUNC, 0600);
             if(fd >= 0){
                 n = o9_string_len(content);
@@ -138,7 +152,8 @@ function HistoryAtomicRaw(string path, string content) bool {
                     done = done + w;
                 }
                 close(fd);
-                if(done == n){
+                wroteAll = done == n;
+                if(wroteAll){
 #ifdef O9_PLAN9PORT
                     extern int rename(const char*, const char*);
                     if(rename(tmp, name) == 0){
@@ -150,21 +165,23 @@ function HistoryAtomicRaw(string path, string content) bool {
                     wd.name = slash != nil ? slash + 1 : name;
                     if(dirwstat(tmp, &wd) == 0){
                         out = 1;
-                    } else {
+                    } else if(hadOld){
                         /*
                          * Stock 9P servers refuse a rename over an existing
                          * name (ramfs returns Eexist).  Remove the old file
                          * and retry; the rename above is the atomic path and
                          * is used whenever the server supports it.
                          */
-                        remove(name);
+                        if(remove(name) == 0){
+                            removedOld = 1;
+                        }
                         if(dirwstat(tmp, &wd) == 0){
                             out = 1;
                         }
                     }
 #endif
                 }
-                if(!out){
+                if(!out && (!wroteAll || (hadOld && !removedOld))){
                     remove(tmp);
                 }
             }
@@ -173,6 +190,40 @@ function HistoryAtomicRaw(string path, string content) bool {
         free(name);
     }
     tmpPath.dispose();
+    return out;
+}
+
+// Put a lone temp manifest back at its final name when the final name is
+// missing, so a failed replace can be recovered on the next open.
+function HistoryAdoptRaw(string tmpPath, string path) bool {
+    bool out;
+    c {
+        char *name;
+        char *tmp;
+        char *slash;
+        Dir wd;
+
+        out = 0;
+        name = o9_string_cstr(path);
+        tmp = o9_string_cstr(tmpPath);
+        if(name != nil && tmp != nil){
+#ifdef O9_PLAN9PORT
+            extern int rename(const char*, const char*);
+            if(rename(tmp, name) == 0){
+                out = 1;
+            }
+#else
+            slash = strrchr(name, '/');
+            nulldir(&wd);
+            wd.name = slash != nil ? slash + 1 : name;
+            if(dirwstat(tmp, &wd) == 0){
+                out = 1;
+            }
+#endif
+        }
+        free(tmp);
+        free(name);
+    }
     return out;
 }
 
@@ -404,6 +455,36 @@ class HistoryFeed {
         return t.take();
     }
 
+    // Read manifest.tab.  If it is missing and manifest.tab.tmp survives a
+    // failed replace, adopt the tmp; if adoption fails, read the tmp so the
+    // entries are not lost and the next open retries.
+    method string openManifest(string dir) {
+        HistoryMeta hm = new HistoryMeta();
+        string path = hm.join(dir, "manifest.tab");
+        string tmp;
+        string out;
+        Task<bool> adopt;
+
+        if(len(path) == 0) {
+            return "";
+        }
+        tmp = cat(path, ".tmp");
+        if(fileexists(path) == 0 && fileexists(tmp) != 0) {
+            adopt = spawn HistoryAdoptRaw(tmp, path);
+            adopt.take();
+        }
+        if(fileexists(path) != 0) {
+            out = readText(path);
+        } else if(fileexists(tmp) != 0) {
+            out = readText(tmp);
+        } else {
+            out = "";
+        }
+        tmp.dispose();
+        path.dispose();
+        return out;
+    }
+
     // Append one line, bound the month file, update its manifest entry with
     // the new hash and mtime, and replace the manifest atomically.  mtime is
     // the Unix seconds of the line's server stamp.
@@ -436,7 +517,7 @@ class HistoryFeed {
                 if(len(next) > 0) {
                     h = hash(next);
                     if(hm.hashValid(h) && writeAtomic(path, next)) {
-                        manifest = readText(mpath);
+                        manifest = openManifest(dir);
                         if(manifest != nil) {
                             updated = upsert(manifest, key, month, mtime, h);
                             if(len(updated) > 0) {

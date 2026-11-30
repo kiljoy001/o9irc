@@ -507,6 +507,11 @@ Trust the sources and their e2e expectations, not the prose.
   lines are appended to the feed through `DriveWriter.put` on a `spawn proc`
   task. A failed append never fails the IRC write; it updates
   `historystatus` and is retried after the next batch.
+- **Manifest replace.** The manifest is written through
+  `manifest.tab.tmp` and renamed into place. Rename-over is atomic only on
+  file servers that support it; where the old name has to be removed first,
+  a failed second rename keeps the tmp, and `openManifest` adopts a lone tmp
+  on open.
 - **View additions.** Keep `transcript` and `historypath` unchanged. Add
   read-only `historykey` (the drive key or capability), `historyversion` (the
   metadata length last appended), and `historystatus` (`current`, `behind`,
@@ -649,8 +654,9 @@ handle, and download task has one owner and one close, and all run through
 
 - Manifest and writer unit test on the host: encode and decode entries,
   append and bound a month file, upsert and atomically replace the manifest,
-  rotate on a month boundary, and check the BLAKE2b-256 vectors. This is in
-  `test/host_logic.o9`; the atomic rename on 9front still needs the QEMU run.
+  adopt a lone tmp manifest, rotate on a month boundary, and check the
+  BLAKE2b-256 vectors. This is in `test/host_logic.o9`; the atomic rename on
+  9front still needs the QEMU run.
 - Feed unit test on the host for a later step: create a feed with a fixed
   seed, append two transcripts, reopen, verify every block, and compare the
   manifest with the view's `historyversion`.

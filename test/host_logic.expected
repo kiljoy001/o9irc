@@ -164,4 +164,7 @@ hfwatomic=1
 hfwbounded=1
 hfwbmt=3000
 hfwbhash=1
+hfadopt=1
+hfadoptclean=1
+hfmissing=<>
 HOST LOGIC DONE
