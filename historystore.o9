@@ -2,12 +2,17 @@
 //
 // The local HistoryFeed writer is always the source of truth for the files
 // today's client reads.  When enabled (the future o9irchyper switch), each
-// bounded month write is also appended to a fixed-seed Hypercore feed, so a
-// later restart can reopen the feed, verify every block, and compare the
-// manifest entry's contentHash with the block at historyversion.
+// bounded month write appends only the new bytes to a fixed-seed Hypercore
+// feed.  The manifest entry records the month's startBlock and blockCount,
+// and its contentHash is BLAKE2b-256 of the concatenated blocks (the whole
+// month).  A later restart can reopen the feed, verify every block, and
+// rebuild the month from the manifest's block range.
 //
-// Disabled, open() creates nothing and append() stops after the local files,
-// which leaves the existing history files exactly as they are today.
+// If the month bound drops old lines, the month starts a new generation:
+// the full bounded content becomes one checkpoint block and startBlock
+// resets to it.  Disabled, open() creates nothing and append() stops after
+// the local files, which leaves the existing history files exactly as they
+// are today.
 
 import "historymeta.o9";
 import "historyfeed.o9";
@@ -67,8 +72,8 @@ class HistoryStore {
         return true;
     }
 
-    // Feed block count after the last append.  The manifest entry for the
-    // last month carries the contentHash of the block at version - 1.
+    // Feed block count after the last append.  The month manifest entry
+    // carries its startBlock and blockCount; rebuildMonth concatenates them.
     method int64 historyversion() {
         if(!ready || !enabled) {
             return 0;
@@ -91,6 +96,13 @@ class HistoryStore {
             return false;
         }
         return hyper.verify() == 1;
+    }
+
+    method int64 bytes() {
+        if(!ready || !enabled) {
+            return 0;
+        }
+        return hyper.byteLength();
     }
 
     method string block(int64 index) {
@@ -120,15 +132,90 @@ class HistoryStore {
         return out;
     }
 
+    // Rebuild a month from the manifest's block range, byte for byte.
+    method string rebuildMonth(string key, string stamp) {
+        HistoryMeta hm = new HistoryMeta();
+        string month;
+        string rel;
+        string manifest;
+        string entry;
+        string out;
+        string part;
+        int64 start;
+        int64 count;
+        int64 i;
+
+        if(!ready || !enabled) {
+            return "";
+        }
+        month = hm.monthFromStamp(stamp);
+        rel = hm.pathFor(key, month);
+        if(len(rel) == 0) {
+            month.dispose();
+            rel.dispose();
+            return "";
+        }
+        manifest = writer.openManifest(stateDir);
+        if(manifest == nil) {
+            month.dispose();
+            rel.dispose();
+            return "";
+        }
+        entry = writer.lookup(manifest, rel);
+        start = hm.number(hm.field(entry, "startBlock"));
+        count = hm.number(hm.field(entry, "blockCount"));
+        if(start < 0 || count < 1) {
+            entry.dispose();
+            manifest.dispose();
+            month.dispose();
+            rel.dispose();
+            return "";
+        }
+        out = "";
+        i = 0;
+        while(i < count) {
+            part = hyper.get(start + i);
+            if(part == nil) {
+                out.dispose();
+                entry.dispose();
+                manifest.dispose();
+                month.dispose();
+                rel.dispose();
+                return "";
+            }
+            out = cat(out, part);
+            part.dispose();
+            i = i + 1;
+        }
+        entry.dispose();
+        manifest.dispose();
+        month.dispose();
+        rel.dispose();
+        return out;
+    }
+
     method string error() {
         return errmsg;
     }
 
     method bool append(string key, string line, string stamp, int64 mtime,
                        int64 maxBytes) {
+        HistoryMeta hm = new HistoryMeta();
+        string month;
+        string rel;
         string path;
-        string content;
+        string old;
+        string next;
+        string h;
+        string delta;
+        string manifest;
+        string entry;
+        int64 oldStart;
+        int64 oldCount;
+        int64 start;
+        int64 count;
         int64 index;
+        bool reset;
 
         if(!enabled) {
             return true;
@@ -137,23 +224,120 @@ class HistoryStore {
             errmsg = "feed is not open";
             return false;
         }
-        if(!writer.append(stateDir, key, line, stamp, mtime, maxBytes)) {
-            errmsg = "month write failed";
+        errmsg = "";
+        month = hm.monthFromStamp(stamp);
+        rel = hm.pathFor(key, month);
+        path = hm.join(stateDir, rel);
+        if(len(month) == 0 || len(rel) == 0 || len(path) == 0) {
+            errmsg = "bad month or path";
+            month.dispose();
+            rel.dispose();
+            path.dispose();
             return false;
         }
-        path = writer.monthPath(stateDir, key, stamp);
-        content = writer.readText(path);
-        path.dispose();
-        if(content == nil) {
+        old = writer.readText(path);
+        if(old == nil) {
             errmsg = "cannot read the month file";
+            month.dispose();
+            rel.dispose();
+            path.dispose();
             return false;
         }
-        index = hyper.append(content);
-        content.dispose();
+        next = writer.appendBounded(old, line, maxBytes);
+        if(len(next) == 0) {
+            errmsg = "month write failed";
+            old.dispose();
+            month.dispose();
+            rel.dispose();
+            path.dispose();
+            return false;
+        }
+        h = writer.hash(next);
+        if(!hm.hashValid(h)) {
+            errmsg = "month hash failed";
+            next.dispose();
+            old.dispose();
+            month.dispose();
+            rel.dispose();
+            path.dispose();
+            return false;
+        }
+
+        manifest = writer.openManifest(stateDir);
+        entry = "";
+        if(manifest != nil) {
+            entry = writer.lookup(manifest, rel);
+        }
+        oldStart = hm.number(hm.field(entry, "startBlock"));
+        oldCount = hm.number(hm.field(entry, "blockCount"));
+        reset = false;
+        if(len(old) > 0 && len(next) > len(old) &&
+           cmp(slice(next, 0, len(old)), old) == 0 &&
+           oldStart >= 0 && oldCount >= 1) {
+            delta = slice(next, len(old), len(next) - len(old));
+            start = oldStart;
+            count = oldCount + 1;
+        } else {
+            delta = slice(next, 0, len(next));
+            start = hyper.length();
+            count = 1;
+            reset = true;
+        }
+        if(!reset && start + count - 1 != hyper.length()) {
+            /* The manifest's block range no longer ends at the feed head. */
+            delta.dispose();
+            delta = slice(next, 0, len(next));
+            start = hyper.length();
+            count = 1;
+            reset = true;
+        }
+        index = hyper.append(delta);
         if(index < 0) {
             errmsg = "feed append failed";
+            delta.dispose();
+            entry.dispose();
+            if(manifest != nil) {
+                manifest.dispose();
+            }
+            h.dispose();
+            next.dispose();
+            old.dispose();
+            month.dispose();
+            rel.dispose();
+            path.dispose();
             return false;
         }
-        return true;
+        if(reset) {
+            start = index;
+        } else if(index != oldStart + oldCount) {
+            errmsg = "feed changed under the manifest";
+            delta.dispose();
+            entry.dispose();
+            if(manifest != nil) {
+                manifest.dispose();
+            }
+            h.dispose();
+            next.dispose();
+            old.dispose();
+            month.dispose();
+            rel.dispose();
+            path.dispose();
+            return false;
+        }
+        if(!writer.store(stateDir, key, month, next, h, mtime, start, count)) {
+            errmsg = "manifest write failed";
+        }
+        delta.dispose();
+        entry.dispose();
+        if(manifest != nil) {
+            manifest.dispose();
+        }
+        h.dispose();
+        next.dispose();
+        old.dispose();
+        month.dispose();
+        rel.dispose();
+        path.dispose();
+        return errmsg == "";
     }
 }

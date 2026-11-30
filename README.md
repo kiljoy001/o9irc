@@ -206,8 +206,8 @@ O9IRC_STRESS_COUNT=200 python3 test/test_ircfs_qemu.py /path/to/9front-with-curr
 
 `test/test_irc_qemu.py`, `test/test_ircfs_qemu.py`,
 `test/test_filetree_spike_qemu.py`, `test/test_networks_qemu.py`,
-`test/test_migration_qemu.py`, `test/test_historyfeed_qemu.py`, and
-`test/test_gui_mock_qemu.py` can run
+`test/test_migration_qemu.py`, `test/test_historyfeed_qemu.py`,
+`test/test_historydelta_qemu.py`, and `test/test_gui_mock_qemu.py` can run
 against an already-running 9front VM that serves vtfs. Set `O9IRC_VM_VTFS` to
 its host
 and port, and `O9IRC_HOST_ADDR` to this host's address that the guest can
@@ -225,6 +225,7 @@ O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TO
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_networks_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_migration_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_historyfeed_qemu.py
+O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_historydelta_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_gui_mock_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/vm_guest.py cleanup
 ```
@@ -294,7 +295,7 @@ O9_HOST_BUILD=/tmp/o9host python3 test/host_logic.py
 The second command transpiles the real GUI, protocol, and history modules with
 `o9c --no-facade`, compiles objective-9c's `o9_hypercore_lang.c`, links the
 host runtime, and checks input/profile helpers, the zlib history roundtrip,
-the manifest writer, and the fixed-seed feed roundtrip. It also runs
+the manifest writer, and the delta feed roundtrip. It also runs
 `test/check_task_lifetime.py`, which rejects a `Task.await()` left without a
 matching close in long-running code.
 

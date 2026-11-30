@@ -91,7 +91,7 @@ two-server and migration tests, and the FileTree concurrency spike.
 
 Phases 8 and 9 were approved on 2026-11-30 by Scott. Phase 8 has started with
 `historymeta.o9`, `historyfeed.o9`, and `historystore.o9`: the pure manifest
-and path rules, the bounded month-file writer, and the optional fixed-seed
+and path rules, the bounded month-file writer, and the optional delta-block
 Hypercore copy. The rest of both phases is not implemented yet. Those
 sections describe how the o9c 0d80078 `stdlib` already behaves and what
 o9irc has to add around it.
@@ -424,7 +424,8 @@ objective-9c 0d80078 (`stdlib/hypercore.o9`, `stdlib/hyperdrive.o9`,
 `o9_hypercore_lang.c`, `o9_seedlib.c`, and their e2e tests) and from
 `docs/HYPERCORE.md`. The pure manifest and path rules are in
 `historymeta.o9`; the bounded month-file feed/writer is in `historyfeed.o9`;
-the optional fixed-seed feed copy is in `historystore.o9`. The view and
+the optional delta-block feed copy is in `historystore.o9`. The 9front delta
+guest test is staged in `test/test_historydelta_qemu.py`. The view and
 service integration and the rest are not implemented.
 
 **Goal:** a network's transcript can be verified after the local snapshot is
@@ -501,9 +502,11 @@ Trust the sources and their e2e expectations, not the prose.
   files intact.
 - **Manifest layout.** One `.tab` manifest per network with one entry per
   conversation and month: `path=<conversation-key>/<yyyy-mm>.txt`,
-  `mtime=<server time of the last line>`, and `contentHash` from the feed.
-  The conversation key is the same casefolded hex key the view already uses,
-  so the manifest does not depend on display names.
+  `mtime=<server time of the last line>`, `startBlock` and `blockCount` for
+  the month's feed blocks, and `contentHash` (BLAKE2b-256 of the
+  concatenated month bytes).  The conversation key is the same casefolded
+  hex key the view already uses, so the manifest does not depend on display
+  names.
 - **Write-behind.** The network actor already writes each transcript line to
   the zlib snapshot. After a bounded batch (say 64 lines or 5 s), the same
   lines are appended to the feed through `DriveWriter.put` on a `spawn proc`
@@ -514,22 +517,23 @@ Trust the sources and their e2e expectations, not the prose.
   file servers that support it; where the old name has to be removed first,
   a failed second rename keeps the tmp, and `openManifest` adopts a lone tmp
   on open.
-- **Feed block granularity.** Each store append currently writes the whole
-  month file as one feed block. With the 1 MiB month bound and one 512-byte
-  line per append, a full month is 2048 appends and about 1 GiB of feed
-  data (512 B + 1 KiB + ... + 1 MiB), which is O(n²) in the month size. A
-  64-line batch (32 KiB) is 32 appends and about 16.5 MiB; a 5 s batch at
-  2 lines/s (10 lines, 5 KiB) is about 205 appends and about 103 MiB.
-  Appending only the new bytes would be about 1 MiB for a full month, with
-  one leaf hash per delta. That needs `startBlock`/`blockCount` in the
-  month manifest entry (the o9c drive manifest already has those columns)
-  and a whole-month `contentHash` computed from the deltas or a Merkle root.
-  Recommendation: switch to delta blocks before enabling `o9irchyper` in
-  the service. The current snapshot block is acceptable only for the local
-  materialized month; this step does not change it.
+- **Feed block granularity (implemented).** Each store append writes only
+  the new bytes as one delta block; the month manifest entry accumulates
+  `startBlock` and `blockCount`. At the 1 MiB bound with 512-byte lines, a
+  full month is 2048 blocks and about 1 MiB of feed data, O(n), with one
+  leaf hash per delta. The whole-month `contentHash` is BLAKE2b-256 over the
+  concatenated blocks because the Drive manifest carries `contentHash`,
+  `startBlock`, and `blockCount` (`stdlib/hyperdrive.o9:3-20`;
+  `o9_hypercore_lang.c:663-670`) and the hash is BLAKE2b-256
+  (`o9_hypercore_lang.c:72-77`), not a per-month Merkle root. If the month
+  bound drops old lines, the month starts a new generation: the full bounded
+  month becomes one checkpoint block, `startBlock` resets to it, and the old
+  blocks stay unreferenced. The earlier snapshot-per-append cost O(n²): 2048
+  appends about 1 GiB, a 64-line batch about 16.5 MiB, and a 5 s batch at
+  2 lines/s about 103 MiB. Those numbers are why the delta form is used.
 - **View additions.** Keep `transcript` and `historypath` unchanged. Add
   read-only `historykey` (the drive key or capability), `historyversion` (the
-  metadata length last appended), and `historystatus` (`current`, `behind`,
+  feed block count last appended), and `historystatus` (`current`, `behind`,
   `error: ...`, `disabled`). These are per network, not per conversation, so
   a client can hand out one key.
 - **Backfill.** A new write-only `backfill` control accepts
@@ -667,19 +671,21 @@ handle, and download task has one owner and one close, and all run through
 
 ### Tests
 
-- Manifest and writer unit test on the host: encode and decode entries,
-  append and bound a month file, upsert and atomically replace the manifest,
-  adopt a lone tmp manifest, rotate on a month boundary, and check the
-  BLAKE2b-256 vectors. This is in `test/host_logic.o9`. The 9front
-  rename/fallback and adoption paths are covered by
-  `test/test_historyfeed_qemu.py`.
-- Feed unit test on the host: create a feed with a fixed seed, append two
-  transcripts through the bounded month writer, reopen and verify every
-  block, and compare the manifest's content hash with the block at
-  `historyversion`. A restart continues the version and keeps the key; a
+- Manifest and writer unit test on the host: encode and decode entries with
+  `startBlock`/`blockCount`, append and bound a month file, upsert and
+  atomically replace the manifest, adopt a lone tmp manifest, rotate on a
+  month boundary, and check the BLAKE2b-256 vectors. This is in
+  `test/host_logic.o9`. The 9front rename/fallback and adoption paths are
+  covered by `test/test_historyfeed_qemu.py`.
+- Feed unit test on the host: append three deltas to one month, rebuild the
+  month from the manifest's block range, and compare byte for byte. After
+  2048 x 512-byte appends the feed is about 1 MiB and `blockCount` is 2048,
+  not the old 1 GiB snapshot. A bound drop starts one checkpoint block and
+  still rebuilds; a restart continues the version and keeps the key; a
   corrupted feed block makes open and verify fail while the local month file
   still reads. The disabled store writes nothing and leaves today's history
-  file unchanged. This is in `test/host_logic.o9` and `historystore.o9`.
+  file unchanged. `test/test_historydelta_qemu.py` stages the same
+  delta/rebuild check for 9front, not yet run.
 - QEMU: publish a drive, serve it on `127.0.0.1`, read it through `Swarm`,
   and compare bytes with the on-disk transcript; repeat with an old
   `openAt` version and an encrypted capability.

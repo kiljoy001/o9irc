@@ -1,0 +1,50 @@
+// 9front delta-block check for HistoryStore.
+//
+// Two appends to one month must produce two delta blocks with the manifest
+// carrying startBlock=0 and blockCount=2, and rebuilding from the feed must
+// match the local month file byte for byte.
+import "historymeta.o9";
+import "historyfeed.o9";
+import "historystore.o9";
+
+main {
+    HistoryStore st = new HistoryStore("/tmp/o9irc-hdvm-feed",
+        "/tmp/o9irc-hdvm-state");
+    HistoryFeed hf = new HistoryFeed();
+    HistoryMeta hm = new HistoryMeta();
+    string seed = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    string key = "2374657374";
+    string a = "[2026-01-01 00:00:00] <a> one\n";
+    string b = "[2026-01-01 00:00:01] <b> two\n";
+    bool opened;
+    bool first;
+    bool second;
+    string manifest;
+    string entry;
+    string rebuilt;
+    string local;
+
+    st.enable("1");
+    opened = st.open(seed);
+    first = st.append(key, a, "2026-01-01 00:00:00", 4000, 4096);
+    second = st.append(key, b, "2026-01-01 00:00:01", 4001, 4096);
+    manifest = st.manifest();
+    entry = hf.lookup(manifest, hm.pathFor(key, "2026-01"));
+    rebuilt = st.rebuildMonth(key, "2026-01-01 00:00:00");
+    local = st.monthText(key, "2026-01-01 00:00:00");
+    print("D open=", opened, " a=", first, " b=", second,
+        " start=", hm.field(entry, "startBlock"),
+        " count=", hm.field(entry, "blockCount"),
+        " bytes=", st.bytes(),
+        " verify=", st.verify(),
+        " rebuild=", cmp(rebuilt, local) == 0, "\n");
+    local.dispose();
+    rebuilt.dispose();
+    entry.dispose();
+    manifest.dispose();
+    b.dispose();
+    a.dispose();
+    key.dispose();
+    seed.dispose();
+    print("DONE\n");
+}

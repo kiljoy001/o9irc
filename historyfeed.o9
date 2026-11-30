@@ -372,7 +372,7 @@ class HistoryFeed {
     // Replace the entry for key/month in place, or append it.  Other entries
     // are kept byte for byte.
     method string upsert(string manifest, string key, string month, int64 mtime,
-                         string contentHash) {
+                         string contentHash, int64 startBlock, int64 blockCount) {
         HistoryMeta hm = new HistoryMeta();
         string entryNew;
         string target;
@@ -386,7 +386,8 @@ class HistoryFeed {
         bool sep;
         bool replaced;
 
-        entryNew = hm.encode(key, month, mtime, contentHash);
+        entryNew = hm.encode(key, month, mtime, contentHash, startBlock,
+                             blockCount);
         target = hm.pathFor(key, month);
         if(len(entryNew) == 0 || len(target) == 0) {
             entryNew.dispose();
@@ -486,47 +487,73 @@ class HistoryFeed {
         return out;
     }
 
-    // Append one line, bound the month file, update its manifest entry with
-    // the new hash and mtime, and replace the manifest atomically.  mtime is
-    // the Unix seconds of the line's server stamp.
+    // Write a prepared month file and its manifest entry.  The feed layer
+    // passes the block index and count; the standalone writer uses 0/1.
+    method bool store(string dir, string key, string month, string content,
+                      string hash, int64 mtime, int64 startBlock,
+                      int64 blockCount) {
+        HistoryMeta hm = new HistoryMeta();
+        string rel;
+        string path;
+        string keydir;
+        string mpath;
+        string manifest;
+        string updated;
+        bool ok;
+
+        ok = false;
+        rel = hm.pathFor(key, month);
+        path = hm.join(dir, rel);
+        keydir = hm.join(dir, key);
+        mpath = hm.join(dir, "manifest.tab");
+        if(len(rel) > 0 && len(path) > 0 && len(keydir) > 0 &&
+           len(mpath) > 0 && ensureDir(dir) && ensureDir(keydir)) {
+            if(writeAtomic(path, content)) {
+                manifest = openManifest(dir);
+                if(manifest != nil) {
+                    updated = upsert(manifest, key, month, mtime, hash,
+                                     startBlock, blockCount);
+                    if(len(updated) > 0) {
+                        ok = writeAtomic(mpath, updated);
+                    }
+                    updated.dispose();
+                    manifest.dispose();
+                }
+            }
+        }
+        rel.dispose();
+        path.dispose();
+        keydir.dispose();
+        mpath.dispose();
+        return ok;
+    }
+
+    // Append one line, bound the month file, and write it with a 0/1 block
+    // description.  This is the local-only path; HistoryStore supplies the
+    // real feed block index and count through store().
     method bool append(string dir, string key, string line, string stamp,
                        int64 mtime, int64 maxBytes) {
         HistoryMeta hm = new HistoryMeta();
         string month;
         string rel;
         string path;
-        string keydir;
-        string mpath;
         string old;
         string next;
         string h;
-        string manifest;
-        string updated;
         bool ok;
 
         ok = false;
         month = hm.monthFromStamp(stamp);
         rel = hm.pathFor(key, month);
         path = hm.join(dir, rel);
-        keydir = hm.join(dir, key);
-        mpath = hm.join(dir, "manifest.tab");
-        if(len(month) > 0 && len(path) > 0 && len(keydir) > 0 &&
-           len(mpath) > 0 && ensureDir(dir) && ensureDir(keydir)) {
+        if(len(month) > 0 && len(path) > 0) {
             old = readText(path);
             if(old != nil) {
                 next = appendBounded(old, line, maxBytes);
                 if(len(next) > 0) {
                     h = hash(next);
-                    if(hm.hashValid(h) && writeAtomic(path, next)) {
-                        manifest = openManifest(dir);
-                        if(manifest != nil) {
-                            updated = upsert(manifest, key, month, mtime, h);
-                            if(len(updated) > 0) {
-                                ok = writeAtomic(mpath, updated);
-                            }
-                            updated.dispose();
-                            manifest.dispose();
-                        }
+                    if(hm.hashValid(h)) {
+                        ok = store(dir, key, month, next, h, mtime, 0, 1);
                     }
                     h.dispose();
                 }
@@ -537,8 +564,6 @@ class HistoryFeed {
         month.dispose();
         rel.dispose();
         path.dispose();
-        keydir.dispose();
-        mpath.dispose();
         return ok;
     }
 }

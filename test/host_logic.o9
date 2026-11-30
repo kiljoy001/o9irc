@@ -383,11 +383,15 @@ main {
     print("hmpath=<", hm.pathFor("2374657374", "2026-11"), ">\n");
     print("hmpathbad=<", hm.pathFor("2374657374", "2026-13"), ">\n");
     string hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    string entry = hm.encode("2374657374", "2026-11", 1790000000, hash);
-    print("hmfields=<", hm.field(entry, "path"), "|", hm.field(entry, "mtime"), ">\n");
+    string entry = hm.encode("2374657374", "2026-11", 1790000000, hash, 7, 3);
+    print("hmfields=<", hm.field(entry, "path"), "|", hm.field(entry, "mtime"),
+        "|", hm.field(entry, "startBlock"), "|", hm.field(entry, "blockCount"),
+        ">\n");
     print("hmvalid=", hm.valid(entry), "\n");
-    string badEntry = cat("path=2374657374/2026-11.txt\n\tmtime=nope\n\tcontentHash=", hash);
+    string badEntry = cat("path=2374657374/2026-11.txt\n\tmtime=nope\n\tstartBlock=0\n\tblockCount=1\n\tcontentHash=", hash);
     print("hminvalid=", hm.valid(badEntry), "\n");
+    string noDelta = cat("path=2374657374/2026-11.txt\n\tmtime=1\n\tcontentHash=", hash);
+    print("hmnodeltas=", hm.valid(noDelta), "\n");
     print("hmsafe=", hm.safePath("a/b.txt"), "\n");
     print("hmdotdot=", hm.safePath("../x"), "\n");
     print("hmnestdotdot=", hm.safePath("a/../../x"), "\n");
@@ -399,8 +403,9 @@ main {
     print("hmjoinescape=<", hm.join("/tmp/o9irc-dl", "../x"), ">\n");
     print("hmjoinabs=<", hm.join("/tmp/o9irc-dl", "/etc/passwd"), ">\n");
     print("hmjoinbase=<", hm.join("/tmp/../etc", "x"), ">\n");
-    print("hmencodebad=<", hm.encode("2374657374", "2026-11", 1, "nothex"), ">\n");
+    print("hmencodebad=<", hm.encode("2374657374", "2026-11", 1, "nothex", 0, 1), ">\n");
     badEntry.dispose();
+    noDelta.dispose();
     entry.dispose();
     hash.dispose();
 
@@ -414,10 +419,10 @@ main {
     string toolarge = hf.appendBounded("aaaa\n", "01234567890123456789\n", 12);
     print("hfboundbig=", len(toolarge) == 0, "\n");
     string hh = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    string m1 = hm.encode("2374657374", "2026-11", 1, hh);
-    string m2 = hm.encode("626f62", "2026-11", 2, hh);
+    string m1 = hm.encode("2374657374", "2026-11", 1, hh, 0, 1);
+    string m2 = hm.encode("626f62", "2026-11", 2, hh, 5, 2);
     string man = cat(m1, m2);
-    string merged = hf.upsert(man, "2374657374", "2026-11", 99, hh);
+    string merged = hf.upsert(man, "2374657374", "2026-11", 99, hh, 0, 1);
     print("hfentries=", hf.entryCount(merged), "\n");
     print("hfupsert=", hm.field(hf.lookup(merged, "2374657374/2026-11.txt"), "mtime"), "\n");
     print("hfkeep=", hm.field(hf.lookup(merged, "626f62/2026-11.txt"), "mtime"), "\n");
@@ -453,7 +458,7 @@ main {
 
     // A manifest.tab.tmp left by a failed replace is adopted on open.
     string adoptbase = cat(base, "-adopt");
-    string adoptentry = hm.encode("626f62", "2026-03", 4000, hh);
+    string adoptentry = hm.encode("626f62", "2026-03", 4000, hh, 0, 1);
     bool mkadopt = hf.ensureDir(adoptbase);
     string adoptpath = hm.join(adoptbase, "manifest.tab");
     string adopttmp = cat(adoptpath, ".tmp");
@@ -512,6 +517,87 @@ main {
         " hsrverify=", hsagain.verify(), " hsrblock=",
         cmp(hsblock2, hsmar) == 0, "\n");
 
+    // Delta blocks: three appends in one month, then rebuild from the feed.
+    string dbase = cat(hsbase, "-delta");
+    string dfeed = cat(dbase, "-feed");
+    string dstate = cat(dbase, "-state");
+    string d1 = "[2026-01-01 00:00:00] <a> one\n";
+    string d2 = "[2026-01-01 00:00:01] <b> two\n";
+    string d3 = "[2026-01-01 00:00:02] <c> three\n";
+    HistoryStore ds = new HistoryStore(dfeed, dstate);
+    ds.enable("1");
+    bool dopen = ds.open(seed);
+    bool da = ds.append(key, d1, "2026-01-01 00:00:00", 4000, 4096);
+    bool db = ds.append(key, d2, "2026-01-01 00:00:01", 4001, 4096);
+    bool dc = ds.append(key, d3, "2026-01-01 00:00:02", 4002, 4096);
+    string dman = ds.manifest();
+    string dentry = hf.lookup(dman, hm.pathFor(key, "2026-01"));
+    string dlocal = ds.monthText(key, "2026-01-01 00:00:00");
+    string drebuild = ds.rebuildMonth(key, "2026-01-01 00:00:00");
+    string db0 = ds.block(0);
+    string db1 = ds.block(1);
+    string db2 = ds.block(2);
+    print("hdelta=", dopen, " hda=", da, " hdb=", db, " hdc=", dc,
+        " hdstart=", hm.field(dentry, "startBlock"), " hdcount=",
+        hm.field(dentry, "blockCount"), " hdbytes=", ds.bytes(),
+        " hdrebuild=", cmp(drebuild, dlocal) == 0, " hdhash=",
+        cmp(hm.field(dentry, "contentHash"), hf.hash(dlocal)) == 0,
+        " hdblocks=", cmp(db0, d1) == 0 && cmp(db1, d2) == 0 &&
+        cmp(db2, d3) == 0, "\n");
+
+    // 2048 x 512-byte deltas must cost about 1 MiB, not the old 1 GiB.
+    string sbase = cat(hsbase, "-stress");
+    string sfeed = cat(sbase, "-feed");
+    string sstate = cat(sbase, "-state");
+    String chunk = new String("0123456789abcdef");
+    string line512 = cat(chunk.repeat(31), "0123456789abcde\n");
+    HistoryStore ss = new HistoryStore(sfeed, sstate);
+    ss.enable("1");
+    bool sopen = ss.open(seed);
+    bool allok = true;
+    int64 si = 0;
+    while(si < 2048) {
+        bool one = ss.append(key, line512, "2026-01-31 23:59:59", 5000 + si,
+            1048576);
+        if(!one) {
+            allok = false;
+            si = 2048;
+        } else {
+            si = si + 1;
+        }
+    }
+    string sman = ss.manifest();
+    string sentry = hf.lookup(sman, hm.pathFor(key, "2026-01"));
+    string slocal = ss.monthText(key, "2026-01-31 23:59:59");
+    string srebuild = ss.rebuildMonth(key, "2026-01-31 23:59:59");
+    print("hstress=", sopen, " hsok=", allok, " hsver=",
+        ss.historyversion(), " hsbytes=", ss.bytes(), " hsstart=",
+        hm.field(sentry, "startBlock"), " hscount=",
+        hm.field(sentry, "blockCount"), " hsrebuild=",
+        cmp(srebuild, slocal) == 0, "\n");
+
+    // A bound drop starts a new generation with one checkpoint block.
+    string cpbase = cat(hsbase, "-checkpoint");
+    string cpfeed = cat(cpbase, "-feed");
+    string cpstate = cat(cpbase, "-state");
+    string cp1 = "[2026-01-02 00:00:00] <a> one\n";
+    string cp2 = "[2026-01-02 00:00:01] <b> two\n";
+    string cp3 = "[2026-01-02 00:00:02] <c> three\n";
+    HistoryStore cs = new HistoryStore(cpfeed, cpstate);
+    cs.enable("1");
+    bool cpopen = cs.open(seed);
+    bool cp1ok = cs.append(key, cp1, "2026-01-02 00:00:00", 6000, 60);
+    bool cp2ok = cs.append(key, cp2, "2026-01-02 00:00:01", 6001, 60);
+    bool cp3ok = cs.append(key, cp3, "2026-01-02 00:00:02", 6002, 60);
+    string cpman = cs.manifest();
+    string cpentry = hf.lookup(cpman, hm.pathFor(key, "2026-01"));
+    string cplocal = cs.monthText(key, "2026-01-02 00:00:00");
+    string cpbuild = cs.rebuildMonth(key, "2026-01-02 00:00:00");
+    print("hcheckpoint=", cpopen, " cp1=", cp1ok, " cp2=", cp2ok, " cp3=", cp3ok,
+        " cbstart=", hm.field(cpentry, "startBlock"), " cbcount=",
+        hm.field(cpentry, "blockCount"), " cbver=", cs.historyversion(),
+        " cbrebuild=", cmp(cpbuild, cplocal) == 0, "\n");
+
     // Corrupt a feed block on disk: open and verify must report the error,
     // while the local month file stays readable.
     string hsffeed = cat(hsbase, "-failfeed");
@@ -559,6 +645,37 @@ main {
     hsoffmonth.dispose();
     hsofffeed.dispose();
     hsoffstate.dispose();
+    sman.dispose();
+    sentry.dispose();
+    slocal.dispose();
+    srebuild.dispose();
+    line512.dispose();
+    sstate.dispose();
+    sfeed.dispose();
+    sbase.dispose();
+    cpman.dispose();
+    cpentry.dispose();
+    cplocal.dispose();
+    cpbuild.dispose();
+    cp3.dispose();
+    cp2.dispose();
+    cp1.dispose();
+    cpstate.dispose();
+    cpfeed.dispose();
+    cpbase.dispose();
+    dman.dispose();
+    dentry.dispose();
+    dlocal.dispose();
+    drebuild.dispose();
+    db2.dispose();
+    db1.dispose();
+    db0.dispose();
+    d3.dispose();
+    d2.dispose();
+    d1.dispose();
+    dstate.dispose();
+    dfeed.dispose();
+    dbase.dispose();
     hsfmonth.dispose();
     hsfbadblob.dispose();
     hsfrepl.dispose();

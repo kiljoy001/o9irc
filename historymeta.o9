@@ -129,16 +129,20 @@ class HistoryMeta {
         return cat(cat(key, "/"), cat(month, ".txt"));
     }
 
-    method string encode(string key, string month, int64 mtime, string hash) {
+    method string encode(string key, string month, int64 mtime, string hash,
+                         int64 startBlock, int64 blockCount) {
         string path;
         string out;
 
         path = pathFor(key, month);
-        if(len(path) == 0 || !hashValid(hash)) {
+        if(len(path) == 0 || !hashValid(hash) || startBlock < 0 ||
+           blockCount < 1) {
             return "";
         }
         out = cat("path=", path);
         out = cat(out, cat("\n\tmtime=", intstr(mtime)));
+        out = cat(out, cat("\n\tstartBlock=", intstr(startBlock)));
+        out = cat(out, cat("\n\tblockCount=", intstr(blockCount)));
         out = cat(out, cat("\n\tcontentHash=", cat(hash, "\n\n")));
         return out;
     }
@@ -203,7 +207,25 @@ class HistoryMeta {
         return true;
     }
 
-    // A valid entry has the path, a decimal mtime, and a 64-hex content hash.
+    // Decimal field value, or -1 for a missing or malformed value.
+    method int64 number(string s) {
+        int64 i;
+        int64 v;
+
+        if(!decimal(s)) {
+            return -1;
+        }
+        v = 0;
+        i = 0;
+        while(i < len(s)) {
+            v = v * 10 + decdigit(slice(s, i, 1));
+            i = i + 1;
+        }
+        return v;
+    }
+
+    // A valid entry has the path, decimal mtime, startBlock and blockCount,
+    // and a 64-hex content hash.
     method bool valid(string entry) {
         string path;
         string key;
@@ -243,6 +265,10 @@ class HistoryMeta {
             return false;
         }
         if(!decimal(field(entry, "mtime"))) {
+            return false;
+        }
+        if(number(field(entry, "startBlock")) < 0 ||
+           number(field(entry, "blockCount")) < 1) {
             return false;
         }
         return hashValid(field(entry, "contentHash"));

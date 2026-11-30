@@ -13,9 +13,9 @@ main {
     string base = "/tmp/o9irc-hfvm";
     string key = "2374657374";
     string hh = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    string e1 = hm.encode(key, "2026-01", 1000, hh);
-    string e2 = hm.encode(key, "2026-01", 2000, hh);
-    string e3 = hm.encode("626f62", "2026-03", 3000, hh);
+    string e1 = hm.encode(key, "2026-01", 1000, hh, 0, 1);
+    string e2 = hm.encode(key, "2026-01", 2000, hh, 0, 1);
+    string e3 = hm.encode("626f62", "2026-03", 3000, hh, 0, 1);
     string mpath = hm.join(base, "manifest.tab");
     string mtmp = cat(mpath, ".tmp");
     string bpath = hm.join(base, "absent.tab");
