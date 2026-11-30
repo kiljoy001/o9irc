@@ -5,6 +5,9 @@
 matching o9_task_close() follows, long-running code leaks one task per call.
 `Task.take()` awaits and releases in one step.  This check keeps the hot paths
 honest without needing a native UI boot.
+
+It also requires `spawn proc` for calls that can block the whole service in
+the caller's proc, such as the TLS handshake.
 """
 
 import re
@@ -16,6 +19,11 @@ ROOT = Path(__file__).resolve().parents[1]
 TAKE_ONLY = ("irc.o9", "ircfs.o9", "protocol.o9", "state.o9", "history.o9", "uiio.o9")
 # GUI awaits are allowed only when the same task is closed shortly after.
 GUI_WINDOW = 24
+# Calls that may block in the kernel (dial, read, TLS handshake) and must run
+# in their own proc, not on the service proc.
+SPAWN_PROC = (
+    ("ircfs.o9", "IrcDialTLSRaw"),
+)
 
 
 def main():
@@ -25,6 +33,14 @@ def main():
         for lineno, line in enumerate(path.read_text().splitlines(), 1):
             if ".await()" in line:
                 bad.append(f"{name}:{lineno}: use .take(): {line.strip()}")
+
+    for name, function in SPAWN_PROC:
+        path = ROOT / name
+        pattern = re.compile(rf"\bspawn\s+{re.escape(function)}\s*\(")
+        for lineno, line in enumerate(path.read_text().splitlines(), 1):
+            if pattern.search(line):
+                bad.append(f"{name}:{lineno}: {function} must use "
+                           f"`spawn proc`: {line.strip()}")
 
     gui = (ROOT / "gui.o9").read_text().splitlines()
     for i, line in enumerate(gui):

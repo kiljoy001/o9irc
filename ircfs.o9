@@ -2775,7 +2775,12 @@ function IrcSupervise(string slot) int64 {
             string realName = network.connectionName();
             Task<string> dial;
             if(cmp(transport, "tls") == 0) {
-                dial = spawn IrcDialTLSRaw(address, host, trust);
+                // tlsClient runs in the calling task's proc, so a server that
+                // accepts TCP and then stalls the handshake would freeze every
+                // service task.  A proc-backed spawn keeps it out of the
+                // service proc; a plain dial already uses an I/O proc inside
+                // IrcDialRaw.
+                dial = spawn proc IrcDialTLSRaw(address, host, trust);
             } else {
                 dial = spawn IrcDialRaw(address);
             }
