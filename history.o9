@@ -24,6 +24,14 @@ function IrcHistoryIndexPathRaw(string directory, string address) string {
     return out;
 }
 
+// The per-network event sequence high-water mark lives next to the history
+// index. It is read and written with the same bounded private-file helpers.
+function IrcEventSeqPathRaw(string directory) string {
+    string out;
+    out = cat(directory, "/event.seq");
+    return out;
+}
+
 function IrcHistoryIndexLoadRaw(string path) string {
     string out;
     c {

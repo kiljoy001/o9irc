@@ -369,6 +369,82 @@ main {
     treeIndexes.dispose();
     treeSep.dispose();
 
+    // Monotonic event sequence: assignment, cursor filtering, eviction, and
+    // the gap signal a slow poller uses to reload the transcript.
+    string ev = "";
+    Task<string> ev1 = spawn IrcEventAppendRaw(ev, 1, ":srv 001 nick :welcome", 4096);
+    ev = ev1.take();
+    Task<string> ev2 = spawn IrcEventAppendRaw(ev, 2, ":alice!u@h PRIVMSG #c :one", 4096);
+    ev = ev2.take();
+    Task<string> ev3 = spawn IrcEventAppendRaw(ev, 3, ":alice!u@h PRIVMSG #c :two", 4096);
+    ev = ev3.take();
+    Task<int64> evBase = spawn IrcEventBaseRaw(ev);
+    print("eventbase=", evBase.take(), "\n");
+    Task<int64> evLast = spawn IrcEventLastRaw(ev);
+    print("eventlast=", evLast.take(), "\n");
+    Task<string> after = spawn IrcEventAfterRaw(ev, 1);
+    string afterText = after.take();
+    Task<string> afterShown = spawn StringReplaceRaw(afterText, "\t", "|");
+    print("eventafter=<", afterShown.take(), ">\n");
+    afterText.dispose();
+    Task<string> stripped = spawn IrcEventStripSeqsRaw(ev);
+    print("eventstrip=<", stripped.take(), ">\n");
+    Task<int64> emptyBase = spawn IrcEventBaseRaw("");
+    print("eventemptybase=", emptyBase.take(), "\n");
+    Task<bool> gapFresh = spawn IrcEventGapRaw(1, 0);
+    print("eventgapfresh=", gapFresh.take(), "\n");
+    Task<bool> gapExact = spawn IrcEventGapRaw(5, 4);
+    print("eventgapexact=", gapExact.take(), "\n");
+    Task<bool> gapMissed = spawn IrcEventGapRaw(5, 2);
+    print("eventgapmissed=", gapMissed.take(), "\n");
+
+    // A small bound evicts the oldest complete lines, so the retained base
+    // advances and a poller behind it sees a gap instead of silent loss.
+    string clipped = "";
+    int64 seq = 0;
+    while(seq < 40) {
+        seq = seq + 1;
+        Task<string> seqText = spawn IrcIntTextRaw(seq);
+        string message = cat("line ", cat(seqText.take(), " padding padding padding"));
+        Task<string> appended = spawn IrcEventAppendRaw(clipped, seq, message, 200);
+        clipped = appended.take();
+        message.dispose();
+    }
+    Task<int64> clippedBaseTask = spawn IrcEventBaseRaw(clipped);
+    int64 clippedBase = clippedBaseTask.take();
+    print("eventclipbasepos=", clippedBase > 1, "\n");
+    Task<int64> clippedLast = spawn IrcEventLastRaw(clipped);
+    print("eventcliplast=", clippedLast.take(), "\n");
+    Task<bool> clippedGap = spawn IrcEventGapRaw(clippedBase, 1);
+    print("eventclipgap=", clippedGap.take(), "\n");
+    Task<string> clippedAfter = spawn IrcEventAfterRaw(clipped, clippedBase - 1);
+    Task<int64> clippedLines = spawn StringCountRaw(clippedAfter.take(), "\n");
+    print("eventclipafterpos=", clippedLines.take() > 0, "\n");
+    clipped.dispose();
+    ev.dispose();
+
+    // A persisted high-water mark is reserved in blocks, so a restart starts
+    // above every number the previous run could have handed out.
+    Task<int64> r0 = spawn IrcEventReserveRaw(0, 0, 1024);
+    print("reserve0=", r0.take(), "\n");
+    Task<int64> r1 = spawn IrcEventReserveRaw(1, 0, 1024);
+    print("reserve1=", r1.take(), "\n");
+    Task<int64> r2 = spawn IrcEventReserveRaw(1025, 1024, 1024);
+    print("reserve2=", r2.take(), "\n");
+    Task<int64> r3 = spawn IrcEventReserveRaw(1024, 1024, 1024);
+    print("reserve3=", r3.take(), "\n");
+    Task<string> savedHi = spawn IrcIntTextRaw(2048);
+    string savedSeq = cat(cat(savedHi.take(), "\n"), cat("1024", "\n"));
+    Task<int64> sf0 = spawn IrcEventSeqFieldRaw(savedSeq, 0);
+    print("seqfield0=", sf0.take(), "\n");
+    Task<int64> sf1 = spawn IrcEventSeqFieldRaw(savedSeq, 1);
+    print("seqfield1=", sf1.take(), "\n");
+    Task<int64> sf2 = spawn IrcEventSeqFieldRaw(savedSeq, 2);
+    print("seqfield2=", sf2.take(), "\n");
+    Task<string> seqPath = spawn IrcEventSeqPathRaw("/tmp/o9irc-events");
+    print("seqpath=<", seqPath.take(), ">\n");
+    savedSeq.dispose();
+
     text.dispose();
     print("HOST LOGIC DONE\n");
 }

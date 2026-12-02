@@ -124,4 +124,29 @@ treeroot=<libera||Libera (disconnected)>
 treeconv=<libera|channels/2362|#beta>
 treeempty=<oftc||OFTC (connected)>
 treestatus=<libera|Libera (connected)>
+eventbase=1
+eventlast=3
+eventafter=<2|:alice!u@h PRIVMSG #c :one
+3|:alice!u@h PRIVMSG #c :two
+>
+eventstrip=<:srv 001 nick :welcome
+:alice!u@h PRIVMSG #c :one
+:alice!u@h PRIVMSG #c :two
+>
+eventemptybase=0
+eventgapfresh=0
+eventgapexact=0
+eventgapmissed=1
+eventclipbasepos=1
+eventcliplast=40
+eventclipgap=1
+eventclipafterpos=1
+reserve0=0
+reserve1=1024
+reserve2=2048
+reserve3=1024
+seqfield0=2048
+seqfield1=1024
+seqfield2=0
+seqpath=</tmp/o9irc-events/event.seq>
 HOST LOGIC DONE

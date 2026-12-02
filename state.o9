@@ -1047,6 +1047,270 @@ function IrcIntTextRaw(int64 value) string {
     return out;
 }
 
+// Event snapshots carry one stable sequence number per published line:
+//
+//     <decimal seq><TAB><line>\n
+//
+// `events` and `statuslog` are separate bounded snapshots, so each has its
+// own sequence. A client remembers the last seq it consumed and asks for the
+// retained lines after it. When the snapshot evicted that seq, the retained
+// base advances and the client sees a gap instead of silent loss.
+
+// Return the seq of the oldest retained line, or 0 when the snapshot is empty.
+function IrcEventBaseRaw(string snapshot) int64 {
+    int64 out;
+    c {
+        char *p;
+        vlong n, i, v;
+        int any;
+
+        out = 0;
+        p = o9_string_data(snapshot);
+        n = o9_string_len(snapshot);
+        if(p != nil && n > 0){
+            v = 0;
+            any = 0;
+            for(i = 0; i < n && p[i] >= '0' && p[i] <= '9'; i++){
+                v = v * 10 + (p[i] - '0');
+                any = 1;
+            }
+            if(any && i < n && p[i] == '\t')
+                out = v;
+        }
+    }
+    return out;
+}
+
+// Return the seq of the newest retained line, or 0 when the snapshot is empty.
+function IrcEventLastRaw(string snapshot) int64 {
+    int64 out;
+    c {
+        char *p, *start;
+        vlong n, i, v;
+        int any;
+
+        out = 0;
+        p = o9_string_data(snapshot);
+        n = o9_string_len(snapshot);
+        if(p != nil && n > 0){
+            start = p;
+            for(i = 0; i < n; i++){
+                if(p[i] == '\n' && i + 1 < n)
+                    start = p + i + 1;
+            }
+            v = 0;
+            any = 0;
+            for(i = 0; start + i < p + n &&
+                      start[i] >= '0' && start[i] <= '9'; i++){
+                v = v * 10 + (start[i] - '0');
+                any = 1;
+            }
+            if(any && start + i < p + n && start[i] == '\t')
+                out = v;
+        }
+    }
+    return out;
+}
+
+// Append one sequence-prefixed line. Over the bound, drop whole lines from
+// the front so the snapshot never starts in the middle of a record.
+function IrcEventAppendRaw(string snapshot, int64 seq, string line,
+                           int64 maximum) string {
+    string out;
+    c {
+        char prefix[32];
+        int pn;
+        vlong sn, ln, size, start;
+        uchar *data, *nl;
+
+        pn = snprint(prefix, sizeof prefix, "%lld\t", (vlong)seq);
+        sn = o9_string_len(snapshot);
+        ln = o9_string_len(line);
+        size = sn + pn + ln + 1;
+        data = malloc(size + 1);
+        if(data == nil){
+            out = o9_string_new("", 0);
+        }else{
+            if(sn > 0)
+                memmove(data, o9_string_data(snapshot), sn);
+            memmove(data + sn, prefix, pn);
+            if(ln > 0)
+                memmove(data + sn + pn, o9_string_data(line), ln);
+            data[size - 1] = '\n';
+            start = 0;
+            while(maximum >= 0 && size - start > maximum && start < size){
+                nl = memchr(data + start, '\n', size - start);
+                if(nl == nil){
+                    start = size;
+                    break;
+                }
+                start = nl - data + 1;
+            }
+            out = o9_string_new((char*)data + start, size - start);
+            free(data);
+        }
+    }
+    return out;
+}
+
+// Keep only the retained lines whose seq is greater than `cursor`.
+function IrcEventAfterRaw(string snapshot, int64 cursor) string {
+    string out;
+    c {
+        char *p, *line, *end, *nl, *tab;
+        vlong n, used, size, v, i;
+        uchar *data;
+        int any, keep;
+
+        p = o9_string_data(snapshot);
+        n = o9_string_len(snapshot);
+        data = nil;
+        used = 0;
+        size = n;
+        if(size > 0)
+            data = malloc(size);
+        if(data == nil){
+            out = o9_string_new("", 0);
+        }else{
+            line = p;
+            end = p + n;
+            while(line < end){
+                nl = memchr(line, '\n', end - line);
+                if(nl == nil)
+                    break;
+                tab = memchr(line, '\t', nl - line);
+                v = 0;
+                any = 0;
+                keep = 0;
+                if(tab != nil){
+                    for(i = 0; line + i < tab; i++){
+                        if(line[i] < '0' || line[i] > '9')
+                            break;
+                        v = v * 10 + (line[i] - '0');
+                        any = 1;
+                    }
+                    if(any && line + i == tab && (int64)v > cursor)
+                        keep = 1;
+                }
+                if(keep){
+                    vlong len = nl - line + 1;
+                    memmove(data + used, line, len);
+                    used += len;
+                }
+                line = nl + 1;
+            }
+            out = o9_string_new((char*)data, used);
+            free(data);
+        }
+    }
+    return out;
+}
+
+// Render an event snapshot without its sequence prefixes for display.
+function IrcEventStripSeqsRaw(string snapshot) string {
+    string out;
+    c {
+        char *p, *line, *end, *nl, *tab;
+        vlong n, used, size, i, skip;
+        uchar *data;
+        int digit, strip;
+
+        p = o9_string_data(snapshot);
+        n = o9_string_len(snapshot);
+        data = nil;
+        used = 0;
+        size = n;
+        if(size > 0)
+            data = malloc(size);
+        if(data == nil){
+            out = o9_string_new("", 0);
+        }else{
+            line = p;
+            end = p + n;
+            while(line < end){
+                nl = memchr(line, '\n', end - line);
+                if(nl == nil)
+                    break;
+                tab = memchr(line, '\t', nl - line);
+                strip = 0;
+                if(tab != nil){
+                    digit = 1;
+                    for(i = 0; line + i < tab; i++)
+                        if(line[i] < '0' || line[i] > '9')
+                            digit = 0;
+                    strip = digit && tab > line;
+                }
+                skip = strip ? tab + 1 - line : 0;
+                {
+                    vlong len = nl - line + 1 - skip;
+                    memmove(data + used, line + skip, len);
+                    used += len;
+                }
+                line = nl + 1;
+            }
+            out = o9_string_new((char*)data, used);
+            free(data);
+        }
+    }
+    return out;
+}
+
+// Return the index-th decimal field in a small numeric file such as
+// `eventseq` (`base<TAB>next`) or the persisted reservation file.
+function IrcEventSeqFieldRaw(string text, int64 index) int64 {
+    int64 out;
+    c {
+        char *p;
+        vlong n, i, v;
+        int64 field;
+        int any;
+
+        out = 0;
+        p = o9_string_data(text);
+        n = o9_string_len(text);
+        field = 0;
+        i = 0;
+        while(field <= index && i < n){
+            while(i < n && !(p[i] >= '0' && p[i] <= '9'))
+                i++;
+            v = 0;
+            any = 0;
+            while(i < n && p[i] >= '0' && p[i] <= '9'){
+                v = v * 10 + (p[i] - '0');
+                i++;
+                any = 1;
+            }
+            if(field == index && any)
+                out = v;
+            field++;
+        }
+    }
+    return out;
+}
+
+// True when the retained window starts after the cursor, so the client has
+// provably missed at least one line and must reload the transcript.
+function IrcEventGapRaw(int64 base, int64 cursor) bool {
+    bool out;
+    out = base > 0 && cursor >= 0 && base > cursor + 1;
+    return out;
+}
+
+// Round a high-water mark up into `block` sized reservations. The service
+// persists the reservation, so a restart starts above every seq the previous
+// run could have assigned without a disk write per event.
+function IrcEventReserveRaw(int64 next, int64 reserved, int64 block) int64 {
+    int64 out;
+    out = reserved;
+    if(block < 1) {
+        block = 1;
+    }
+    if(next > reserved) {
+        out = ((next + block - 1) / block) * block;
+    }
+    return out;
+}
+
 // Monotonic milliseconds and a cooperative sleep for the outbound pacer.
 function IrcNowMsRaw() int64 {
     int64 out;
