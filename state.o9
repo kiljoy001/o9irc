@@ -1189,7 +1189,7 @@ function IrcEventAfterRaw(string snapshot, int64 cursor) string {
                         v = v * 10 + (line[i] - '0');
                         any = 1;
                     }
-                    if(any && line + i == tab && (int64)v > cursor)
+                    if(any && line + i == tab && v > cursor)
                         keep = 1;
                 }
                 if(keep){
@@ -1261,8 +1261,7 @@ function IrcEventSeqFieldRaw(string text, int64 index) int64 {
     int64 out;
     c {
         char *p;
-        vlong n, i, v;
-        int64 field;
+        vlong n, i, v, field;
         int any;
 
         out = 0;

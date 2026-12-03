@@ -443,6 +443,18 @@ main {
     print("seqfield2=", sf2.take(), "\n");
     Task<string> seqPath = spawn IrcEventSeqPathRaw("/tmp/o9irc-events");
     print("seqpath=<", seqPath.take(), ">\n");
+    Task<string> seqWritePath = spawn IrcEventSeqPathRaw(".");
+    string eventSeqFile = seqWritePath.take();
+    Task<bool> seqSaved = spawn IrcHistoryIndexSaveRaw(eventSeqFile, savedSeq);
+    print("seqsave=", seqSaved.take(), "\n");
+    Task<string> seqLoaded = spawn IrcHistoryIndexLoadRaw(eventSeqFile);
+    string reloadedSeq = seqLoaded.take();
+    Task<int64> reloadHigh = spawn IrcEventSeqFieldRaw(reloadedSeq, 0);
+    Task<int64> reloadStatus = spawn IrcEventSeqFieldRaw(reloadedSeq, 1);
+    print("seqload0=", reloadHigh.take(), "\n");
+    print("seqload1=", reloadStatus.take(), "\n");
+    reloadedSeq.dispose();
+    eventSeqFile.dispose();
     savedSeq.dispose();
 
     text.dispose();

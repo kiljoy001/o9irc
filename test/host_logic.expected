@@ -149,4 +149,7 @@ seqfield0=2048
 seqfield1=1024
 seqfield2=0
 seqpath=</tmp/o9irc-events/event.seq>
+seqsave=1
+seqload0=2048
+seqload1=1024
 HOST LOGIC DONE
