@@ -88,6 +88,7 @@ def main():
         sources = {
             "mock_view.o9": ROOT / "test/mock_view.o9",
             "gui.o9": ROOT / "gui.o9",
+            "state.o9": ROOT / "state.o9",
             "uiio.o9": ROOT / "uiio.o9",
             "draw.o9": OBJECTIVE / "stdlib/draw.o9",
             "time.o9": OBJECTIVE / "stdlib/time.o9",

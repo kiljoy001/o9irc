@@ -16,8 +16,10 @@ class MockNetwork {
         files = new FileTree();
         if(cmp(kind, "libera") == 0) {
             files.text("status", "connected to libera mock\n", false);
-            files.text("events", ":libera 001 erin :welcome\n", false);
-            files.text("statuslog", ":libera 001 erin :welcome\n", false);
+            files.text("events", "1\t:libera 001 erin :welcome\n", false);
+            files.text("statuslog", "1\t:libera 001 erin :welcome\n", false);
+            files.text("eventseq", "1\t1\n", false);
+            files.text("statusseq", "1\t1\n", false);
             files.text("conversations", "channels/236c6962657261\t#libera\nusers/6572696e\terin\n", false);
             files.dir("channels");
             files.dir("users");
@@ -38,8 +40,10 @@ class MockNetwork {
             files.register("o9irc.mock.network.libera");
         } else {
             files.text("status", "connected to mock\n", false);
-            files.text("events", ":mock 001 test :welcome\n", false);
-            files.text("statuslog", ":mock 001 test :welcome\n", false);
+            files.text("events", "1\t:mock 001 test :welcome\n", false);
+            files.text("statuslog", "1\t:mock 001 test :welcome\n", false);
+            files.text("eventseq", "1\t1\n", false);
+            files.text("statusseq", "1\t1\n", false);
             files.text("conversations", "channels/2366697874757265\t#fixture\nchannels/236f74686572\t#other\nusers/616c696365\talice\n", false);
             files.dir("channels");
             files.dir("users");

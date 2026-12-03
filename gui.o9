@@ -2,6 +2,7 @@
 import "draw.o9";
 import "process.o9";
 import "string.o9";
+import "state.o9";
 import "uiio.o9";
 
 
@@ -2063,7 +2064,12 @@ function IrcUiRun() int64 {
         string transcriptPath = cat(base, "transcript");
         string statuslogPath = cat(base, "statuslog");
         string eventsPath = cat(base, "events");
+        string eventSeqPath = cat(base, "eventseq");
+        string statusSeqPath = cat(base, "statusseq");
         string nicksPath = cat(base, "nicks");
+        int64 lastEventNext = -1;
+        int64 lastStatusNext = -1;
+        bool statusUsesEvents = false;
         string inputPath = cat(base, "input");
         string profilePath = cat(base, "profile");
         IrcSetup setup = new IrcSetup();
@@ -2643,7 +2649,12 @@ function IrcUiRun() int64 {
                 transcriptPath.dispose(); transcriptPath = cat(base, "transcript");
                 statuslogPath.dispose(); statuslogPath = cat(base, "statuslog");
                 eventsPath.dispose(); eventsPath = cat(base, "events");
+                eventSeqPath.dispose(); eventSeqPath = cat(base, "eventseq");
+                statusSeqPath.dispose(); statusSeqPath = cat(base, "statusseq");
                 nicksPath.dispose(); nicksPath = cat(base, "nicks");
+                lastEventNext = -1;
+                lastStatusNext = -1;
+                statusUsesEvents = false;
                 inputPath.dispose(); inputPath = cat(base, "input");
                 profilePath.dispose(); profilePath = cat(base, "profile");
                 conversations.dispose(); conversations = "";
@@ -2687,6 +2698,7 @@ function IrcUiRun() int64 {
                 pendingName.dispose(); pendingName = "";
                 pendingStatus = false;
             }
+            bool transcriptPathChanged = false;
             if(cmp(activePathKey, selectedKey) != 0) {
                 activePathKey.dispose(); topicPath.dispose(); transcriptPath.dispose(); nicksPath.dispose();
                 activePathKey = cat(selectedKey, "");
@@ -2695,6 +2707,7 @@ function IrcUiRun() int64 {
                 transcriptPath = cat(selectedRoot, "/transcript");
                 nicksPath = cat(selectedRoot, "/nicks");
                 selectedRoot.dispose();
+                transcriptPathChanged = true;
             }
             string nextConnection = readfile(statusPath);
             if(setup.showIfDisconnected(nextConnection)) { setupDirty = true; }
@@ -2704,12 +2717,61 @@ function IrcUiRun() int64 {
                 nextChannel = cat(selectedName, "\n");
             }
             string nextTopic = readfile(topicPath);
-            string nextTranscript = readfile(transcriptPath);
-            string nextStatuslog = readfile(statuslogPath);
-            if(len(nextStatuslog) == 0) {
-                nextStatuslog.dispose();
-                nextStatuslog = readfile(eventsPath);
+            // Poll the small cursor files instead of rereading the bounded
+            // snapshots on every timer tick. On a gap the retained window
+            // starts after the cursor, so reload the transcript snapshot.
+            string eventSeqText = readfile(eventSeqPath);
+            string statusSeqText = readfile(statusSeqPath);
+            bool haveEventCursor = len(eventSeqText) > 0;
+            bool haveStatusCursor = len(statusSeqText) > 0;
+            int64 eventBase = 0;
+            int64 eventNext = -1;
+            int64 statusBase = 0;
+            int64 statusNext = -1;
+            if(haveEventCursor) {
+                Task<int64> evBaseTask = spawn IrcEventSeqFieldRaw(eventSeqText, 0);
+                Task<int64> evNextTask = spawn IrcEventSeqFieldRaw(eventSeqText, 1);
+                eventBase = evBaseTask.take();
+                eventNext = evNextTask.take();
             }
+            if(haveStatusCursor) {
+                Task<int64> stBaseTask = spawn IrcEventSeqFieldRaw(statusSeqText, 0);
+                Task<int64> stNextTask = spawn IrcEventSeqFieldRaw(statusSeqText, 1);
+                statusBase = stBaseTask.take();
+                statusNext = stNextTask.take();
+            }
+            eventSeqText.dispose();
+            statusSeqText.dispose();
+            Task<bool> eventGapTask = spawn IrcEventGapRaw(eventBase, lastEventNext);
+            Task<bool> statusGapTask = spawn IrcEventGapRaw(statusBase, lastStatusNext);
+            bool eventGap = eventGapTask.take();
+            bool statusGap = statusGapTask.take();
+            bool readEvents = !haveEventCursor || eventNext != lastEventNext ||
+                              eventGap || statusGap || transcriptPathChanged;
+            bool readStatus = !haveStatusCursor || statusNext != lastStatusNext ||
+                              statusGap || (statusUsesEvents && readEvents);
+            string nextTranscript = cat(transcript, "");
+            if(readEvents) {
+                nextTranscript.dispose();
+                nextTranscript = readfile(transcriptPath);
+            }
+            string nextStatuslog = cat(statuslog, "");
+            if(readStatus) {
+                nextStatuslog.dispose();
+                nextStatuslog = readfile(statuslogPath);
+                if(len(nextStatuslog) == 0) {
+                    nextStatuslog.dispose();
+                    nextStatuslog = readfile(eventsPath);
+                    statusUsesEvents = true;
+                } else {
+                    statusUsesEvents = false;
+                }
+                Task<string> strippedStatus = spawn IrcEventStripSeqsRaw(nextStatuslog);
+                nextStatuslog.dispose();
+                nextStatuslog = strippedStatus.take();
+            }
+            lastEventNext = eventNext;
+            lastStatusNext = statusNext;
             string nextNicks = readfile(nicksPath);
             if(len(nextConnection) == 0) {
                 nextConnection.dispose();
@@ -2817,7 +2879,7 @@ function IrcUiRun() int64 {
             }
         }
         Task<int64> closed = spawn DrawCanvasCloseRaw(canvas);
-        closed.take(); statusPath.dispose(); channelPath.dispose(); conversationsPath.dispose(); topicPath.dispose(); transcriptPath.dispose(); statuslogPath.dispose(); eventsPath.dispose(); nicksPath.dispose(); inputPath.dispose(); profilePath.dispose(); connection.dispose(); notice.dispose(); channel.dispose(); topic.dispose(); transcript.dispose(); statuslog.dispose(); nicks.dispose(); input.dispose(); conversations.dispose(); selectedKey.dispose(); selectedName.dispose(); activePathKey.dispose(); base.dispose(); networks.dispose(); selectedNetwork.dispose(); pendingNetwork.dispose(); pendingKey.dispose(); pendingName.dispose(); tree.dispose(); treeSep.dispose(); networksListPath.dispose(); networkInputPath.dispose(); selectedPath.dispose(); mountPoint.dispose();
+        closed.take(); statusPath.dispose(); channelPath.dispose(); conversationsPath.dispose(); topicPath.dispose(); transcriptPath.dispose(); statuslogPath.dispose(); eventsPath.dispose(); eventSeqPath.dispose(); statusSeqPath.dispose(); nicksPath.dispose(); inputPath.dispose(); profilePath.dispose(); connection.dispose(); notice.dispose(); channel.dispose(); topic.dispose(); transcript.dispose(); statuslog.dispose(); nicks.dispose(); input.dispose(); conversations.dispose(); selectedKey.dispose(); selectedName.dispose(); activePathKey.dispose(); base.dispose(); networks.dispose(); selectedNetwork.dispose(); pendingNetwork.dispose(); pendingKey.dispose(); pendingName.dispose(); tree.dispose(); treeSep.dispose(); networksListPath.dispose(); networkInputPath.dispose(); selectedPath.dispose(); mountPoint.dispose();
     }
     return 0;
 }
