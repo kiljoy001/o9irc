@@ -388,6 +388,11 @@ class IrcNetwork {
     private string statusText;
     private string events;
     private string statuslog;
+    private int64 eventNext;
+    private int64 eventReserved;
+    private int64 statusNext;
+    private int64 statusReserved;
+    private string eventSeqPath;
     private string address;
     private string realName;
     private string transport;
@@ -435,6 +440,8 @@ class IrcNetwork {
         files.text("nextattempt", "0\n", false);
         files.text("events", "", false);
         files.text("statuslog", "", false);
+        files.text("eventseq", "1\t0\n", false);
+        files.text("statusseq", "1\t0\n", false);
         files.text("conversations", "", false);
         files.text("knownusers", "", false);
         files.text("queue", "0\n", false);
@@ -491,6 +498,11 @@ class IrcNetwork {
         statusText = "disconnected";
         events = "";
         statuslog = "";
+        eventNext = 0;
+        eventReserved = 0;
+        statusNext = 0;
+        statusReserved = 0;
+        eventSeqPath = "";
         address = server;
         realName = "";
         transport = "tcp";
@@ -524,6 +536,11 @@ class IrcNetwork {
         rateLines = configuredRate.take();
         rateBurst = configuredBurst.take();
         maxAttempts = configuredAttempts.take();
+        // The event sequence is per network and outlives the process. Load it
+        // before any restore path can publish a status line, and keep it even
+        // when transcript history is disabled, so a restart never reuses an id
+        // a client may have already consumed.
+        loadEventSequence();
         if(historyLimit > 0 && len(historyDirectory) > 0) {
             Task<int64> directoryReady = spawn FileMkdirAllRaw(historyDirectory);
             if(directoryReady.take() != 0) {
@@ -577,6 +594,115 @@ class IrcNetwork {
         }
         saved.dispose();
         restoring = false;
+    }
+
+    // Load the persisted high-water marks. The stored value is a reservation,
+    // not the last id actually used: starting the next run at the reservation
+    // skips the unused tail of the block instead of reusing it.
+    internal method void loadEventSequence() {
+        eventNext = 0;
+        eventReserved = 0;
+        statusNext = 0;
+        statusReserved = 0;
+        eventSeqPath.dispose();
+        eventSeqPath = "";
+        if(len(historyDirectory) > 0) {
+            Task<int64> directoryReady = spawn FileMkdirAllRaw(historyDirectory);
+            if(directoryReady.take() != 0) {
+                Task<string> path = spawn IrcEventSeqPathRaw(historyDirectory);
+                eventSeqPath = path.take();
+                Task<string> saved = spawn IrcHistoryIndexLoadRaw(eventSeqPath);
+                string text = saved.take();
+                Task<int64> eventsHigh = spawn IrcEventSeqFieldRaw(text, 0);
+                Task<int64> statusHigh = spawn IrcEventSeqFieldRaw(text, 1);
+                eventReserved = eventsHigh.take();
+                statusReserved = statusHigh.take();
+                eventNext = eventReserved;
+                statusNext = statusReserved;
+                text.dispose();
+            }
+        }
+        publishEventSeq();
+        publishStatusSeq();
+    }
+
+    internal method bool saveEventSequence() {
+        bool out = false;
+        if(len(eventSeqPath) > 0) {
+            Task<string> eventsText = spawn IrcIntTextRaw(eventReserved);
+            Task<string> statusText2 = spawn IrcIntTextRaw(statusReserved);
+            string text = cat(cat(eventsText.take(), "\n"),
+                              cat(statusText2.take(), "\n"));
+            Task<bool> saved = spawn IrcHistoryIndexSaveRaw(eventSeqPath, text);
+            out = saved.take();
+            text.dispose();
+        }
+        return out;
+    }
+
+    internal method int64 nextEventSeq() {
+        eventNext = eventNext + 1;
+        if(eventNext > eventReserved) {
+            Task<int64> reserve = spawn IrcEventReserveRaw(eventNext,
+                eventReserved, 1024);
+            int64 candidate = reserve.take();
+            int64 previous = eventReserved;
+            eventReserved = candidate;
+            if(!saveEventSequence()) { eventReserved = previous; }
+        }
+        return eventNext;
+    }
+
+    internal method int64 nextStatusSeq() {
+        statusNext = statusNext + 1;
+        if(statusNext > statusReserved) {
+            Task<int64> reserve = spawn IrcEventReserveRaw(statusNext,
+                statusReserved, 1024);
+            int64 candidate = reserve.take();
+            int64 previous = statusReserved;
+            statusReserved = candidate;
+            if(!saveEventSequence()) { statusReserved = previous; }
+        }
+        return statusNext;
+    }
+
+    internal method void publishEventSeq() {
+        Task<int64> baseTask = spawn IrcEventBaseRaw(events);
+        int64 base = baseTask.take();
+        if(base == 0) { base = eventNext + 1; }
+        Task<string> baseText = spawn IrcIntTextRaw(base);
+        Task<string> nextText = spawn IrcIntTextRaw(eventNext);
+        string text = cat(cat(baseText.take(), "\t"), cat(nextText.take(), "\n"));
+        files.text("eventseq", text, false);
+        text.dispose();
+    }
+
+    internal method void publishStatusSeq() {
+        Task<int64> baseTask = spawn IrcEventBaseRaw(statuslog);
+        int64 base = baseTask.take();
+        if(base == 0) { base = statusNext + 1; }
+        Task<string> baseText = spawn IrcIntTextRaw(base);
+        Task<string> nextText = spawn IrcIntTextRaw(statusNext);
+        string text = cat(cat(baseText.take(), "\t"), cat(nextText.take(), "\n"));
+        files.text("statusseq", text, false);
+        text.dispose();
+    }
+
+    internal method void appendEvent(string line) {
+        int64 seq = nextEventSeq();
+        Task<string> appended = spawn IrcEventAppendRaw(events, seq, line, 32768);
+        events.dispose();
+        events = appended.take();
+        files.text("events", events, false);
+        publishEventSeq();
+    }
+
+    // A transcript change is a network change even when it produces no raw
+    // event line (a send echo, or a system notice). Advancing the same high
+    // water mark lets a GUI poll one cursor for both events and transcripts.
+    internal method void touchEventSeq() {
+        nextEventSeq();
+        publishEventSeq();
     }
 
     internal method string ensureConversation(string kind, string target) {
@@ -725,23 +851,18 @@ class IrcNetwork {
     }
 
     internal method void appendStatus(string line) {
-        string suffix = cat(line, "\n");
-        string next = cat(statuslog, suffix);
-        suffix.dispose();
+        int64 seq = nextStatusSeq();
+        Task<string> appended = spawn IrcEventAppendRaw(statuslog, seq, line, 32768);
         statuslog.dispose();
-        statuslog = next;
-        if(len(statuslog) > 32768) {
-            Task<string> tail = spawn StringSliceRaw(statuslog, len(statuslog) - 32768, 32768);
-            string clipped = tail.take();
-            statuslog.dispose();
-            statuslog = clipped;
-        }
+        statuslog = appended.take();
         files.text("statuslog", statuslog, false);
+        publishStatusSeq();
     }
 
     // Append one already formatted transcript line. The caller owns `line`.
     internal method bool storeTranscript(string key, string line, bool persist) {
         if(len(key) == 0 || !transcripts.Has(key)) { line.dispose(); return false; }
+        touchEventSeq();
         string next = cat(transcripts[key], line);
         line.dispose();
         bool stored = false;
@@ -1544,6 +1665,7 @@ class IrcNetwork {
         autoConnectPath.dispose();
         autoConnectPath = cat(directory, "/autoconnect");
         files.text("name", cat(display, "\n"), false);
+        loadEventSequence();
         loadStoredProfile();
     }
 
@@ -1770,18 +1892,7 @@ class IrcNetwork {
                 appendStatus("o9irc: fallback nicknames exhausted; enter /nick name");
             }
         }
-        string eventLine = cat(line, "\n");
-        string combined = cat(events, eventLine);
-        eventLine.dispose();
-        events.dispose();
-        events = combined;
-        if(len(events) > 32768) {
-            Task<string> tail = spawn StringSliceRaw(events, len(events) - 32768, 32768);
-            string clipped = tail.take();
-            events.dispose();
-            events = clipped;
-        }
-        files.text("events", events, false);
+        appendEvent(line);
         if(cmp(commandName, "PRIVMSG") == 0) {
             Task<string> targetField = spawn StringFieldRaw(payload, " ", 1);
             Task<string> senderField = spawn IrcSenderRaw(line);
