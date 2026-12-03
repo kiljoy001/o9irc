@@ -26,6 +26,259 @@ NIC = os.environ.get("O9IRC_VM_NIC", "e1000" if ARCH == "amd64" else "ne2k_pci")
 TEST_SOURCE = Path(os.environ.get("O9IRCFS_TEST_SOURCE", ROOT / "ircfs.o9"))
 
 
+def _seq_pair(text):
+    numbers = re.findall(r"\d+", text)
+    if len(numbers) < 2:
+        raise RuntimeError("event sequence file is not base<TAB>next:\n" + text)
+    return int(numbers[0]), int(numbers[1])
+
+
+def _read_view_file(guest, path, timeout=30):
+    output = guest.run("echo RF''_B; cat %s; echo RF''_E" % path, timeout)
+    begin = output.find("RF_B")
+    end = output.find("RF_E", begin + 4)
+    if begin < 0 or end < 0:
+        raise RuntimeError("could not read %s:\n%s" % (path, output))
+    return output[begin + 4:end].replace("\r", "").strip()
+
+
+def _mount_when_ready(guest, app, mountpoint, timeout=20):
+    deadline = time.monotonic() + timeout
+    output = ""
+    while time.monotonic() < deadline:
+        output = guest.run("mount -c /srv/%s %s" % (app, mountpoint), 30)
+        if "mount:" not in output:
+            return output
+        time.sleep(0.2)
+    return output
+
+
+def _event_lines(text):
+    rows = []
+    for line in text.splitlines():
+        if "\t" not in line:
+            continue
+        seq, _ = line.split("\t", 1)
+        if seq.isdigit():
+            rows.append((int(seq), line))
+    return rows
+
+
+def run_cursor_mode(arch, nic):
+    """Exercise lossless event cursors against a live service.
+
+    A reader that slept through new lines resumes from its seq and loses
+    none. A burst larger than the 32 KiB snapshot advances the retained base,
+    so the same reader sees a gap instead of silent loss. A second service on
+    the same history directory must not reuse any sequence number.
+    """
+    guest = vm_guest.from_env(arch, nic, "52:54:00:44:19:07", "o9irc-cursors-")
+    failure = []
+    conns = []
+    ready = threading.Event()
+    stop = threading.Event()
+    complete = False
+    with guest, socket.socket() as server:
+        server.bind((guest.listen_addr, 0))
+        server.listen(4)
+        port = server.getsockname()[1]
+
+        def serve():
+            try:
+                server.settimeout(120)
+                for _ in range(2):
+                    conn, _ = server.accept()
+                    conn.settimeout(30)
+                    pending = b""
+
+                    def get_line():
+                        nonlocal pending
+                        while b"\r\n" not in pending:
+                            data = conn.recv(4096)
+                            if not data:
+                                raise AssertionError("cursor client closed early")
+                            pending += data
+                        line, pending = pending.split(b"\r\n", 1)
+                        return line
+
+                    if not get_line().startswith(b"NICK "):
+                        raise AssertionError("expected NICK")
+                    if not get_line().startswith(b"USER "):
+                        raise AssertionError("expected USER")
+                    conn.sendall(b":vm.test 001 testnick :welcome\r\n")
+                    conns.append(conn)
+                    ready.set()
+                stop.wait(180)
+            except Exception as exc:  # noqa: BLE001 - reported below
+                failure.append(exc)
+                ready.set()
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        try:
+            sources = ("ircfs.o9", "protocol.o9", "state.o9", "history.o9")
+            for name in sources:
+                source = TEST_SOURCE if name == "ircfs.o9" else ROOT / name
+                guest.stage(name, source)
+            guest.start()
+            guest.prepare(sources, arch)
+            build = guest.run("o9build /tmp/ircfs.o9", 30)
+            if "built /tmp/ircfs" not in build:
+                raise RuntimeError("o9build failed:\n" + build)
+            guest.configure_network()
+            root = "/tmp/o9irc-cursors"
+            app = guest.app("cursor1")
+            # cursor2 is only used for the restart check.
+            guest.run(f"/tmp/ircfs {app} tcp!{guest.host_addr}!{port} testnick '#test' {root} 262144 >/tmp/cursor1.log >[2=1] &", 30)
+            guest.run("mkdir /mnt/o9irc-cur", 30)
+            mount = _mount_when_ready(guest, app, "/mnt/o9irc-cur")
+            if "mount:" in mount:
+                raise RuntimeError("cursor 9P mount failed:\n" + mount)
+            view = "/mnt/o9irc-cur/view/networks/default"
+
+            deadline = time.monotonic() + 20
+            status = ""
+            while time.monotonic() < deadline:
+                status = _read_view_file(guest, view + "/status")
+                if "connected" in status:
+                    break
+                time.sleep(0.1)
+            if "connected" not in status:
+                raise RuntimeError("cursor service did not connect: " + status)
+            if not ready.wait(10):
+                raise RuntimeError("cursor server did not register: %r" % (failure or []))
+
+            # Wait for the welcome line to be published.
+            seq_text = ""
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                seq_text = _read_view_file(guest, view + "/eventseq")
+                if len(re.findall(r"\d+", seq_text)) >= 2:
+                    base0, next0 = _seq_pair(seq_text)
+                    if next0 > 0:
+                        break
+                time.sleep(0.1)
+            base0, next0 = _seq_pair(seq_text)
+            if next0 <= 0 or base0 <= 0:
+                raise RuntimeError("eventseq did not start: %r" % seq_text)
+
+            # A reader that slept through these lines resumes after next0.
+            for i in range(12):
+                conns[0].sendall(f":alice!u@h PRIVMSG #test :cursor {i:02d}\r\n".encode())
+            deadline = time.monotonic() + 20
+            events = ""
+            while time.monotonic() < deadline:
+                events = _read_view_file(guest, view + "/events")
+                if "cursor 11" in events:
+                    break
+                time.sleep(0.1)
+            rows = _event_lines(events)
+            resumed = [line for seq, line in rows if seq > next0]
+            if "cursor 11" not in events:
+                raise RuntimeError("cursor lines were not published:\n" + events)
+            for i in range(12):
+                if not any(f"cursor {i:02d}" in line for line in resumed):
+                    raise RuntimeError(
+                        "cursor resume lost line %02d; cursor=%d base=%d\n%s" %
+                        (i, next0, base0, events))
+            base1, next1 = _seq_pair(_read_view_file(guest, view + "/eventseq"))
+            if base1 > next0 + 1:
+                raise RuntimeError(
+                    "cursor resume reported a gap with only %d bytes: %d %d" %
+                    (len(events), base1, next0))
+
+            # A >32 KiB burst must advance the retained base. The first line
+            # is evicted, so a client still at next1 sees an explicit gap.
+            filler = "x" * 150
+            for i in range(200):
+                conns[0].sendall(
+                    f":alice!u@h PRIVMSG #test :burst {i:04d} {filler}\r\n".encode())
+            deadline = time.monotonic() + 40
+            gap = False
+            events = ""
+            while time.monotonic() < deadline:
+                base2, next2 = _seq_pair(_read_view_file(guest, view + "/eventseq"))
+                events = _read_view_file(guest, view + "/events")
+                if base2 > next1 + 1 and "burst 0199" in events:
+                    gap = True
+                    break
+                time.sleep(0.2)
+            if not gap:
+                raise RuntimeError(
+                    "burst did not signal a gap: base=%d next=%d\n%s" %
+                    (base2, next2, events[-800:]))
+            if "burst 0000" in events:
+                raise RuntimeError("evicted burst line was still retained")
+            rows = _event_lines(events)
+            if not rows:
+                raise RuntimeError("events snapshot has no sequence prefixes")
+            if rows[0][0] < base2:
+                raise RuntimeError(
+                    "events retained seq %d below base %d" % (rows[0][0], base2))
+            print(
+                "O9IRCFS CURSOR resume=%d..%d gap base=%d next=%d bytes=%d" %
+                (next0, next1, base2, next2, len(events)), flush=True)
+
+            # A second service on the same history directory is the restart
+            # case. Its first line must be above every id the first process
+            # assigned, and a client from before the restart must see a gap.
+            app2 = guest.app("cursor2")
+            guest.run(f"/tmp/ircfs {app2} tcp!{guest.host_addr}!{port} testnick '#test' {root} 262144 >/tmp/cursor2.log >[2=1] &", 30)
+            guest.run("mkdir /mnt/o9irc-cur2", 30)
+            mount2 = _mount_when_ready(guest, app2, "/mnt/o9irc-cur2")
+            if "mount:" in mount2:
+                raise RuntimeError("restart 9P mount failed:\n" + mount2)
+            view2 = "/mnt/o9irc-cur2/view/networks/default"
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and len(conns) < 2:
+                time.sleep(0.1)
+            if len(conns) < 2:
+                raise RuntimeError("restart service did not connect: %r" % (failure or []))
+            seq_restart = _read_view_file(guest, view2 + "/eventseq")
+            base3, next3 = _seq_pair(seq_restart)
+            if next3 > next2 and base3 <= next2 + 1:
+                raise RuntimeError(
+                    "restart advanced next without a gap base: %d next %d %d" %
+                    (base3, next2, next3))
+            if next3 < next2:
+                raise RuntimeError(
+                    "restart reused event ids: %d < %d" % (next3, next2))
+            conns[1].sendall(b":bob!u@h PRIVMSG #test :after restart\r\n")
+            deadline = time.monotonic() + 20
+            restarted = ""
+            while time.monotonic() < deadline:
+                restarted = _read_view_file(guest, view2 + "/events")
+                if "after restart" in restarted:
+                    break
+                time.sleep(0.1)
+            rows = _event_lines(restarted)
+            after = [seq for seq, line in rows if "after restart" in line]
+            if not after:
+                raise RuntimeError("restart event was not published:\n" + restarted)
+            if after[0] <= next2:
+                raise RuntimeError(
+                    "restart reused id %d (first process reached %d)" %
+                    (after[0], next2))
+            print(
+                "O9IRCFS CURSOR restart base=%d next=%d newseq=%d first-next=%d" %
+                (base3, next3, after[0], next2), flush=True)
+            complete = True
+        except Exception:
+            print(guest.log_tail(2500), file=sys.stderr)
+            raise
+        finally:
+            stop.set()
+            guest.stop()
+            for conn in conns:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+    if not complete:
+        raise RuntimeError("cursor test did not complete")
+    print("O9IRCFS CURSOR VM PASS: resume without loss, gap above 32 KiB, restart ids strictly increase")
+
+
 def main():
     export_dir = os.environ.get("O9IRCFS_EXPORT_BINARIES")
     if export_dir and os.environ.get("O9IRC_VM_VTFS"):
@@ -36,11 +289,15 @@ def main():
     spawn_probe = os.environ.get("O9IRC_SPAWN_PROBE") == "1"
     string_probe = os.environ.get("O9IRC_STRING_PROBE") == "1"
     nick_conflict = os.environ.get("O9IRC_TEST_NICK_CONFLICT") == "1"
+    cursor_mode = os.environ.get("O9IRC_TEST_CURSORS") == "1"
     setup_mode = os.environ.get("O9IRC_TEST_SETUP") == "1"
     tls_cli = os.environ.get("O9IRC_TEST_TLS_CLI") == "1"
     tls_mode = os.environ.get("O9IRC_TEST_TLS") == "1" or tls_cli
     if tls_mode and not (setup_mode or tls_cli):
         raise RuntimeError("O9IRC_TEST_TLS requires setup or TLS CLI mode")
+    if cursor_mode:
+        run_cursor_mode(ARCH, NIC)
+        return
     tls_context = None
     accepted_nick = b"testnick_" if nick_conflict else b"testnick"
     complete = False
