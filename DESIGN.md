@@ -38,8 +38,10 @@ supervisor owns exactly one socket at a time and closes it before a redial.
     lasterror read: the most recent connection failure
     nextattempt read: Unix time of the next dial, or 0
     profile   read: host<TAB>port<TAB>nick<TAB>channel<TAB>full name
-    events    read: recent raw IRC lines, oldest first
-    statuslog read: recent server replies and events, oldest first
+    events    read: recent raw IRC lines as seq<TAB>line, oldest first
+    statuslog read: recent server replies and events as seq<TAB>line, oldest first
+    eventseq  read: base<TAB>next for the events stream
+    statusseq read: base<TAB>next for the statuslog stream
     conversations read: key<TAB>display name, one conversation per line
     knownusers read: nick<TAB>user<TAB>host<TAB>account<TAB>away, one per line
     queue     read: number of outbound frames waiting for the pacer
@@ -105,8 +107,22 @@ PONG and registration bypass the queue. The profile is a private file in the
 user's history
 directory. The GUI opens Connection setup on a disconnected service and writes
 these commands through the same 9P input file. A failed command
-returns a write error. The `events` file keeps at most 32 KiB and is a snapshot;
-clients that poll slowly can miss old lines. The network actor saves the
+returns a write error. The `events` and `statuslog` files each keep at most
+32 KiB and are bounded snapshots, so a slow client can fall behind. Every line
+in both files starts with a stable per-network sequence number
+(`seq<TAB>line`), and `eventseq`/`statusseq` publish `base<TAB>next`: `base`
+is the oldest retained seq and `next` is the highest seq handed out. A client
+polls the small sequence file, keeps its last seq as a cursor, and reads a new
+line only when `next` moves. When `base` is greater than `cursor + 1`, the
+snapshot evicted lines the client has not seen; that is the explicit gap
+signal, and the client reloads the transcript. `next` also advances when a
+transcript line is stored, so one event cursor covers sends and system
+notices that produce no raw IRC line. The two streams have independent
+counters because they have different contents and evict independently; a
+shared counter would make each file non-contiguous and gap detection
+ambiguous. The service persists both high-water marks in
+`<network>/event.seq` in reservation blocks, so a restart skips the unused
+tail of the last block instead of reusing an id. The network actor saves the
 transcript for each conversation as a zlib snapshot under the user's history
 directory and reloads it from a private index when the service starts. Its
 limit applies to compressed bytes. Older complete lines are evicted when the
@@ -124,8 +140,9 @@ The network menu offers add, edit, connect, disconnect, remove, next network,
 and cancel. Add opens an empty setup form; edit prefills from the selected
 network's profile. The status line shows the active network name. Selection
 and scroll positions are local to each GUI, while the IRC data and commands
-stay in 9P. Monotonic event IDs are a future addition for clients that need
-lossless polling.
+stay in 9P. The GUI polls `eventseq` and `statusseq` and rereads a bounded
+snapshot only when its cursor moved; when the base advanced past the cursor,
+it reloads the transcript rather than showing a silently truncated view.
 
 The 9P boundary is the contract: a terminal renderer, Rio GUI, or remote
 client can all consume the same views. UI event handlers only write to view

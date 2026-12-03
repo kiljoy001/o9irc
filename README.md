@@ -105,7 +105,9 @@ writes commands to `input`; it does not own a socket. Type plain messages in
 its input line, or use the same slash commands as the terminal client
 (`/join`, `/part`, `/msg`, `/notice`, `/me`, `/topic`, `/mode`, `/kick`,
 `/whois`, `/away`, `/invite`, `/nick`, and `/quit`). Press Esc to close the
-GUI. `events` remains a bounded snapshot of raw IRC lines. The GUI has a
+GUI. `events` remains a bounded snapshot of raw IRC lines, now with a stable
+sequence prefix on each line; `eventseq` reports its retained range and lets a
+client resume without silent loss. The GUI has a
 per-network tree, switchbar, conversation, and nick list. Each network is a
 root row showing its display name and status; its channels and `@nick` queries
 are indented below. Click a root to show that network's status view, or a
@@ -130,6 +132,20 @@ overflow, the service removes the oldest complete lines until the compressed
 archive fits. Each conversation's `historypath` and `historystatus` files show
 the archive location and whether saving succeeded. A private index lets the
 service reload channel and private message archives after a restart.
+
+`events` and `statuslog` lines are published as `seq<TAB>line`, where `seq` is
+a per-network number that only increases. `eventseq` and `statusseq` contain
+`base<TAB>next`: `base` is the oldest line still retained and `next` is the
+newest number handed out. A client polls that small file, remembers its last
+`seq` as a cursor, and rereads the snapshot only when `next` moves. If `base`
+has advanced past the cursor, the client has missed lines and must reload the
+transcript; the transcript is the durable history. The two streams have
+independent counters because they hold different lines and evict separately.
+The service persists both high-water marks in `<network>/event.seq`, reserving
+numbers in blocks, so a restart never reuses an id even though the in-memory
+snapshots start empty. A client that outlives a restart therefore sees a gap
+and reloads, rather than receiving old numbers with new content. The GUI polls
+the two cursors and strips the `seq<TAB>` prefix before display.
 
 Set `o9irchistorydir` and `o9irchistorybytes` before starting `o9irc-start`
 to change the directory and compressed byte limit. The byte limit accepts
@@ -181,7 +197,7 @@ treats 120 seconds without any server line as a dead link. Write `connect`,
 `disconnect`, or `reconnect` to `input` to control the supervisor by hand. See
 [DESIGN.md](DESIGN.md) for the view layout and next steps.
 
-Next steps: stable event cursors.
+Next steps: unread counts and persisted read marks.
 
 To run the protocol test from Linux, use a local 9front disk image with o9c
 installed:
@@ -189,6 +205,7 @@ installed:
 ```sh
 python3 test/test_irc_qemu.py /path/to/9front.img
 python3 test/test_ircfs_qemu.py /path/to/9front.img
+O9IRC_TEST_CURSORS=1 python3 test/test_ircfs_qemu.py /path/to/9front-with-current-o9c.img
 O9IRC_TEST_SETUP=1 O9IRC_VM_ARCH=amd64 python3 test/test_ircfs_qemu.py /path/to/9front-with-current-o9c.img
 O9IRC_TEST_SETUP=1 O9IRC_TEST_TLS=1 O9IRC_VM_ARCH=amd64 python3 test/test_ircfs_qemu.py /path/to/9front-with-current-o9c.img
 O9IRC_TEST_TLS_CLI=1 O9IRC_VM_ARCH=amd64 python3 test/test_ircfs_qemu.py /path/to/9front-with-current-o9c.img
@@ -220,6 +237,7 @@ needed.
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/vm_guest.py setup
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_irc_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_ircfs_qemu.py
+O9IRC_TEST_CURSORS=1 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_ircfs_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_filetree_spike_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_networks_qemu.py
 O9IRC_VM_VTFS=192.168.1.116:15645 O9IRC_HOST_ADDR=192.168.1.182 O9IRC_VM_VTFS_TOKEN_FILE=$HOME/.config/vtfs/tokens/vm5 python3 test/test_migration_qemu.py
