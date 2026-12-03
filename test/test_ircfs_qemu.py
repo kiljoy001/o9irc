@@ -116,15 +116,24 @@ def run_cursor_mode(arch, nic):
         thread = threading.Thread(target=serve, daemon=True)
         thread.start()
         try:
-            sources = ("ircfs.o9", "protocol.o9", "state.o9", "history.o9")
+            sources = ("ircfs.o9", "protocol.o9", "state.o9", "history.o9",
+                       "gui.o9", "uiio.o9", "draw.o9")
             for name in sources:
-                source = TEST_SOURCE if name == "ircfs.o9" else ROOT / name
+                if name == "ircfs.o9":
+                    source = TEST_SOURCE
+                elif name == "draw.o9":
+                    source = OBJECTIVE / "stdlib/draw.o9"
+                else:
+                    source = ROOT / name
                 guest.stage(name, source)
             guest.start()
             guest.prepare(sources, arch)
             build = guest.run("o9build /tmp/ircfs.o9", 30)
             if "built /tmp/ircfs" not in build:
                 raise RuntimeError("o9build failed:\n" + build)
+            gui_build = guest.run("o9build /tmp/gui.o9", 30)
+            if "built /tmp/gui" not in gui_build:
+                raise RuntimeError("GUI build failed:\n" + gui_build)
             guest.configure_network()
             root = "/tmp/o9irc-cursors"
             app = guest.app("cursor1")
